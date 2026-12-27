@@ -1,11 +1,26 @@
 # PyInstaller recipe. Use: python -m PyInstaller --noconfirm --clean IonImplantView.spec
 # Makes dist/IonImplantView_app (the program in a folder; starts fast) and, on Windows, dist/IonImplantView.exe (one portable file).
+import re
+import subprocess
 import sys
 
 from PyInstaller.utils.hooks import collect_data_files
 
+
+def x11_libraries():
+    """Libraries that Qt needs to open a window on X11 and that many Linux systems do not have, taken from this computer"""
+    names = ("libxcb-cursor.so.0", "libxcb-icccm.so.4", "libxcb-image.so.0", "libxcb-keysyms.so.1", "libxcb-render-util.so.0",
+             "libxcb-util.so.1", "libxcb-xkb.so.1", "libxkbcommon-x11.so.0", "libxcb-xinerama.so.0")
+    cache = subprocess.run(["/sbin/ldconfig", "-p"], capture_output=True, text=True).stdout
+    found = {}
+    for n in names:
+        if m := re.search(rf"^\s*{re.escape(n)} \((?:[^)]*x86-64[^)]*)\) => (\S+)$", cache, re.M):
+            found[n] = m[1]
+    return [(p, ".") for p in found.values()]
+
+
 data = [(f, ".") for f in ("ionimplantview.ico", "GUIDE.md", "IonImplantView_Manual.pdf", "LICENSE", "THIRD_PARTY_NOTICES.txt")] + [("assets/start.png", "assets"), ("assets/ionimplantview_logo.png", "assets")]
-a = Analysis(["app.py"], datas=data + collect_data_files("pptx"),
+a = Analysis(["app.py"], datas=data + collect_data_files("pptx"), binaries=x11_libraries() if sys.platform.startswith("linux") else [],
              hiddenimports=["matplotlib.backends.backend_pdf", "matplotlib.backends.backend_svg", *(["originpro", "OriginExt"] if sys.platform == "win32" else [])],   # loaded by name
              excludes=["tkinter", "PySide6.QtQml", "PySide6.QtQuick"])
 if sys.platform.startswith("linux"):
