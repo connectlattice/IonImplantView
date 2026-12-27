@@ -16,6 +16,15 @@ trywindow() {         # what, program: start it on a real (virtual) X display an
     echo "== $1"
     if ! command -v xvfb-run >/dev/null; then echo "xvfb-run is not installed (apt install xvfb), so this is skipped"; return; fi
     if ! env -u QT_QPA_PLATFORM -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb timeout 120 xvfb-run -a -s "-screen 0 1600x1000x24" "$2" --try-window; then
+        echo "---- why: Qt's report on loading its plugins"
+        env -u QT_QPA_PLATFORM -u WAYLAND_DISPLAY QT_QPA_PLATFORM=xcb QT_DEBUG_PLUGINS=1 timeout 120 xvfb-run -a "$2" --try-window 2>&1 | grep -iv "propagateSizeHints" | tail -60 || true
+        echo "---- libxcb-cursor on this computer: $(/sbin/ldconfig -p | grep -c 'libxcb-cursor.so.0') in the system, $(ls dist/IonImplantView*/_internal/libxcb-cursor.so.0 2>/dev/null | wc -l) in the program"
+        echo "---- libraries the X11 plugin cannot find"
+        inside=dist/IonImplantView_app/_internal
+        [ -d "$inside" ] || inside=dist/IonImplantView/_internal
+        for f in "$inside"/PySide6/Qt/plugins/platforms/libqxcb.so "$inside"/PySide6/Qt/lib/libQt6XcbQpa.so.6; do
+            echo "$f:"; LD_LIBRARY_PATH="$inside:$inside/PySide6/Qt/lib" ldd "$f" | grep -i "not found" || echo "   (none missing)"
+        done
         echo "$1 failed"; exit 1
     fi
 }
@@ -37,6 +46,11 @@ echo "== Make test files";  "$python" tests/made_up.py "$files"
 echo "== Collect licenses"; "$python" tools/third_party_notices.py
 echo "== Build the program"; "$python" -m PyInstaller --noconfirm --clean IonImplantView.spec
 find dist/IonImplantView_app -xtype l -delete          # links PyInstaller left to the Qt parts taken out in the .spec
+if [ ! -e dist/IonImplantView_app/_internal/libxcb-cursor.so.0 ]; then
+    echo "libxcb-cursor.so.0 is not in the program, so it would not open a window on many systems."
+    echo "Install it on this build computer first (Ubuntu/Debian: sudo apt install libxcb-cursor0) and build again."
+    exit 1
+fi
 selftest "Test the program folder" dist/IonImplantView_app/IonImplantView
 trywindow "Open the window" dist/IonImplantView_app/IonImplantView
 
