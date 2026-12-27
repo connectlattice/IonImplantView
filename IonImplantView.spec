@@ -9,8 +9,9 @@ from PyInstaller.utils.hooks import collect_data_files
 
 def x11_libraries():
     """Libraries that Qt needs to open a window on X11 and that many Linux systems do not have, taken from this computer"""
-    names = ("libxcb-cursor.so.0", "libxcb-icccm.so.4", "libxcb-image.so.0", "libxcb-keysyms.so.1", "libxcb-render-util.so.0",
-             "libxcb-util.so.1", "libxcb-xkb.so.1", "libxkbcommon-x11.so.0", "libxcb-xinerama.so.0")
+    names = ("libxcb-cursor.so.0", "libxcb-icccm.so.4", "libxcb-image.so.0", "libxcb-keysyms.so.1", "libxcb-render-util.so.0", "libxcb-render.so.0",
+             "libxcb-util.so.1", "libxcb-xkb.so.1", "libxkbcommon-x11.so.0", "libxkbcommon.so.0", "libxcb-xinerama.so.0", "libxcb-shape.so.0",
+             "libxcb-randr.so.0", "libxcb-shm.so.0", "libxcb-sync.so.1", "libxcb-xfixes.so.0", "libxcb-glx.so.0", "libX11-xcb.so.1")
     cache = subprocess.run(["/sbin/ldconfig", "-p"], capture_output=True, text=True).stdout
     found = {}
     for n in names:

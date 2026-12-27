@@ -38,6 +38,17 @@ selftest() {          # what, program
     fi
 }
 
+# The X11 libraries that Qt's window plugin needs and many systems lack. They go into the program, so they must be on this computer
+X11_PACKAGES="libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-render0 libxcb-util1 libxcb-xkb1
+              libxkbcommon-x11-0 libxkbcommon0 libxcb-xinerama0 libxcb-shape0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-glx0 libx11-xcb1"
+if [ -n "${CI:-}" ] && command -v apt-get >/dev/null; then           # a build server (GitHub sets CI): install what is missing
+    missing=$(for p in $X11_PACKAGES; do dpkg -s "$p" >/dev/null 2>&1 || echo "$p"; done)
+    if [ -n "$missing" ]; then
+        echo "== Install $missing"
+        sudo apt-get update -q && sudo apt-get install -y -q $missing
+    fi
+fi
+
 rm -rf dist build
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -46,9 +57,18 @@ echo "== Make test files";  "$python" tests/made_up.py "$files"
 echo "== Collect licenses"; "$python" tools/third_party_notices.py
 echo "== Build the program"; "$python" -m PyInstaller --noconfirm --clean IonImplantView.spec
 find dist/IonImplantView_app -xtype l -delete          # links PyInstaller left to the Qt parts taken out in the .spec
-if [ ! -e dist/IonImplantView_app/_internal/libxcb-cursor.so.0 ]; then
-    echo "libxcb-cursor.so.0 is not in the program, so it would not open a window on many systems."
-    echo "Install it on this build computer first (Ubuntu/Debian: sudo apt install libxcb-cursor0) and build again."
+echo "== Check that the X11 libraries are in the program"
+inside=dist/IonImplantView_app/_internal
+lack=""
+for f in "$inside"/PySide6/Qt/plugins/platforms/libqxcb.so "$inside"/PySide6/Qt/lib/libQt6XcbQpa.so.6 "$inside"/PySide6/Qt/plugins/xcbglintegrations/*.so; do
+    for n in $(ldd "$f" | awk '{print $1}' | grep -E '^lib(xcb-|xkbcommon|X11-xcb)'); do
+        [ -e "$inside/$n" ] || [ -e "$inside/PySide6/Qt/lib/$n" ] || lack="$lack $n"
+    done
+done
+if [ -n "$lack" ]; then
+    echo "Not in the program:$(echo $lack | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+    echo "Without them it does not open a window on many systems. Install them on this computer first"
+    echo "(Ubuntu/Debian: sudo apt install $X11_PACKAGES) and build again."
     exit 1
 fi
 selftest "Test the program folder" dist/IonImplantView_app/IonImplantView
