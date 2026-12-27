@@ -1,0 +1,487 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Shahbaz Afzal and the IonImplantView contributors
+"""Drawing functions shared by the screen and by the exported figures."""
+from __future__ import annotations
+
+from math import ceil
+
+from dataclasses import dataclass, field as _field
+from functools import lru_cache
+
+import matplotlib
+import numpy as np
+from matplotlib import font_manager
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.font_manager import FontProperties
+from matplotlib.textpath import TextPath
+from matplotlib.ticker import AutoMinorLocator, LogLocator, MaxNLocator, MultipleLocator
+
+from ii_colors import PALETTES, curve_colors
+
+BLUE, RED, INK = "#1F5FA8", "#C4401F", "#1E2329"
+TINTS = ("#E8EEF7", "#FBF0DC", "#E6F3EA", "#F3E8F2", "#EDEFF2", "#FBE9E4")      # behind the layers
+
+_installed = {f.name for f in font_manager.fontManager.ttflist}
+matplotlib.rcParams["font.family"] = "sans-serif"
+matplotlib.rcParams["font.sans-serif"] = [
+    f for f in ("Arial", "Helvetica", "Liberation Sans", "DejaVu Sans") if f in _installed]
+matplotlib.rcParams["mathtext.default"] = "regular"
+matplotlib.rcParams["axes.unicode_minus"] = True
+matplotlib.rcParams["svg.fonttype"] = "none"   # text stays editable
+matplotlib.rcParams["pdf.fonttype"] = 42
+
+
+@dataclass
+class Axis:
+    """User settings of one axis, in base units (nm, cm⁻³, dpa ...). None = automatic."""
+    lo: float | None = None
+    hi: float | None = None
+    step: float | None = None
+    minor: int = 0             # minor ticks between two major ticks
+    alt: bool = False          # the other scale: log instead of linear, or the other way round
+
+
+@dataclass
+class Style:
+    """Defaults for exported figures."""
+    width_mm: float = 80
+    height_mm: float = 60
+    label_pt: float = 18
+    tick_pt: float = 12
+    frame_lw: float = 2
+    line_lw: float = 1.5
+    dpi: int = 600
+    fmt: str = "tiff"
+    a_color: str = BLUE       # ions, electronic energy loss
+    b_color: str = RED        # damage, nuclear energy loss
+    depth: str = "nm"         # unit of the depth axis
+    layers: bool = True       # colors and names of the layers behind the curves
+    axes: dict = _field(default_factory=dict)      # axis name: Axis
+
+    @property
+    def size_in(self):
+        return self.width_mm / 25.4, self.height_mm / 25.4
+
+
+FINE = 300                     # dpi below which small letters change their size noticeably
+SCREEN = Style(label_pt=12, tick_pt=10, frame_lw=1.2, line_lw=1.6)
+
+
+def _dress(ax, st: Style, xlabel, ylabel, ycolor=INK, nx=5, ny=5):
+    for sp in ax.spines.values():
+        sp.set_linewidth(st.frame_lw)
+        sp.set_color(INK)
+    ax.tick_params(labelsize=st.tick_pt, width=st.frame_lw * 0.75, length=max(3, st.tick_pt * 0.35),
+                   direction="in", color=INK)
+    ax.tick_params(axis="y", labelcolor=ycolor)
+    ax.set_axisbelow(False)          # ticks stay visible on shaded areas
+    ax.set_xlabel(xlabel, fontsize=st.label_pt, color=INK, labelpad=2)
+    ax.set_ylabel(ylabel, fontsize=st.label_pt, color=ycolor, labelpad=2)
+    ax.xaxis.set_major_locator(MaxNLocator(nx, steps=[1, 2, 5, 10], min_n_ticks=3))
+    ax.yaxis.set_major_locator(MaxNLocator(ny, steps=[1, 2, 5, 10], min_n_ticks=3))
+
+
+def _apply(ax, which, name, unit, st: Style, factor=1.0):
+    """Range, increment and minor ticks chosen by the user. factor: base unit to shown unit."""
+    # remembered, so the axis window can show and read the current range
+    ax.fv_axes = {**getattr(ax, "fv_axes", {}), which: (name, unit, factor)}
+    a = st.axes.get(name)
+    if not a:
+        return
+    get, put = (ax.get_xlim, ax.set_xlim) if which == "x" else (ax.get_ylim, ax.set_ylim)
+    lo, hi = get()
+    lo = a.lo * factor if a.lo is not None else lo
+    hi = a.hi * factor if a.hi is not None else hi
+    log = (ax.get_xscale() if which == "x" else ax.get_yscale()) == "log"
+    if lo < hi and not (log and lo <= 0):
+        put(lo, hi)
+    axis = ax.xaxis if which == "x" else ax.yaxis
+    if log:
+        return
+    lo, hi = get()
+    if a.step and (hi - lo) / (a.step * factor) <= 100:
+        axis.set_major_locator(MultipleLocator(a.step * factor))
+    if a.minor:
+        axis.set_minor_locator(AutoMinorLocator(a.minor + 1))
+        ax.tick_params(axis=which, which="minor", direction="in", width=st.frame_lw * 0.6,
+                       length=max(2, st.tick_pt * 0.2), color=INK)
+
+
+@lru_cache(maxsize=4096)                              # measuring letters is slow, and the same names come back
+def _text_width(text, size):
+    return TextPath((0, 0), text or " ", size=size, prop=FontProperties()).get_extents().width
+
+
+def _occupied(axes, nx=160, ny=120, top=0.0):
+    """Running count of the plot cells that a curve passes through."""
+    grid = np.zeros((nx + 1, ny + 1))
+    if top:
+        grid[1:, int(ny * (1 - top)) + 1:] = 1
+    f = np.linspace(0, 1, 40)[:, None, None]
+    for ax in axes:
+        for line in ax.get_lines():
+            xy = np.column_stack([np.asarray(v, float) for v in line.get_data()])
+            if not len(xy):
+                continue
+            if len(xy) == 1:                             # a single point counts too
+                xy = np.repeat(xy, 2, axis=0)
+            with np.errstate(all="ignore"):
+                p = ax.transLimits.transform(ax.transScale.transform(xy)) * (nx, ny)
+            p = (p[:-1] * (1 - f) + p[1:] * f).reshape(-1, 2)
+            p = p[np.isfinite(p).all(axis=1)].astype(int)
+            p = p[((p >= 0) & (p < (nx, ny))).all(axis=1)]
+            grid[p[:, 0] + 1, p[:, 1] + 1] = 1
+    return grid.cumsum(0).cumsum(1), nx, ny
+
+
+def _free_spot(count, w, h, mx, my, any_spot=False):
+    """Lower left corner of an empty place of size w x h (plot fractions), nearest to a corner; or None.
+    any_spot: when nothing is empty, take the place with the fewest curves."""
+    grid, nx, ny = count
+    if w + 2 * mx > 1 or h + 2 * my > 1:
+        return None
+    x, y = np.meshgrid(np.linspace(mx, 1 - w - mx, 40), np.linspace(my, 1 - h - my, 40), indexing="ij")
+
+    def cell(v, n):
+        return np.clip(v * n, 0, n).astype(int)
+    i0, i1 = cell(x - mx * 0.7, nx), np.minimum(cell(x + w + mx * 0.7, nx) + 1, nx)
+    j0, j1 = cell(y - my * 0.7, ny), np.minimum(cell(y + h + my * 0.7, ny) + 1, ny)
+    hits = grid[i1, j1] - grid[i0, j1] - grid[i1, j0] + grid[i0, j0]
+    if hits.min() > 0 and not any_spot:
+        return None
+    far = np.minimum(x, 1 - w - x) + np.minimum(y, 1 - h - y) - 0.001 * y     # equal corners: take the top one
+    far[hits > hits.min()] = np.inf
+    k = np.unravel_index(np.argmin(far), far.shape)
+    return x[k], y[k]
+
+
+def _legend(ax, handles, labels, fs, cols, spot=(0, 0)):
+    leg = ax.legend(handles, labels, loc="lower left", bbox_to_anchor=spot, fontsize=fs, ncols=cols, borderaxespad=0, borderpad=0.2, labelspacing=0.22,
+                    handlelength=1.5, handletextpad=0.5, columnspacing=0.8, framealpha=0.75, facecolor="white", edgecolor="none", fancybox=False)
+    leg.set_in_layout(False)
+    leg.set_zorder(10)
+    return leg
+
+
+def _highest(axes):
+    """Height of the highest point of all curves, as a part of the plot"""
+    top = 0.0
+    for ax in axes:
+        for line in ax.get_lines():
+            xy = np.column_stack([np.asarray(v, float) for v in line.get_data()])
+            with np.errstate(all="ignore"):
+                p = ax.transLimits.transform(ax.transScale.transform(xy))
+            p = p[np.isfinite(p).all(axis=1) & (p[:, 0] >= -0.01) & (p[:, 0] <= 1.01)]
+            top = max(top, p[:, 1].max(initial=0))
+    return min(top, 1.0)
+
+
+def legend_inside(axes, w_pt, h_pt, st: Style):
+    """Legend inside the frame that covers no curve and no layer name, for any number of curves.
+
+    axes: the axes and, with two y axes, its twin. The real size of the legend is measured. It takes the largest text and the
+    number of columns that fit in an empty place. When there is none, the y range grows to make room above the curves.
+    """
+    ax, top_ax = axes[0], axes[-1]
+    handles, labels = ax.get_legend_handles_labels()
+    n = len(labels)
+
+    def cut(text):                                       # the fluence at the end stays
+        name, comma, end = text.rpartition(", ") if "$" in text else (text, "", "")
+        return shorten(name, len(name) - 2) + comma + end if len(name) > 12 and "$" not in name else text
+    limit = w_pt if n < 9 else w_pt / 2 - 4              # many curves need two columns
+    while (_text_width(long := max(labels, key=lambda t: _text_width(t, 10)), 10) / 10 + 2.6) * 6 + 12 > limit and cut(long) != long:
+        labels = [cut(t) if t == long else t for t in labels]
+    seen = FigureCanvasAgg(ax.figure).get_renderer()
+    points = 72 / ax.figure.dpi
+    real = {}
+    for cols in range(1, min(n, 5) + 1):                 # everything in a legend grows with the letters: one measurement is enough
+        box = _legend(top_ax, handles, labels, 10, cols).get_window_extent(seen)
+        real[cols] = box.width * points / 10, box.height * points / 10
+    mx, my = (5 + st.frame_lw) / w_pt, (5 + st.frame_lw) / h_pt
+    names = getattr(ax, "fv_top", 0)                     # height taken by the names of the layers
+    exact = {}                                           # (letter size, columns): the size as drawn, in points
+
+    def size(fs, cols):
+        wide, high = exact.get((fs, cols)) or (real[cols][0] * fs, real[cols][1] * fs)
+        return (wide + 1) / w_pt, (high + 1) / h_pt
+
+    count = _occupied(axes, top=names)
+    top = max(6.0, round(st.tick_pt * 0.85 * 2) / 2)
+    fixed = any(st.axes.get(a.fv_axes["y"][0]) and st.axes[a.fv_axes["y"][0]].hi is not None for a in axes)
+
+    def choose():
+        """(letter size, columns, place, how far the y range has to grow)"""
+        for fs in np.arange(top, 5.9, -0.5):
+            for cols in real:
+                if spot := _free_spot(count, *size(fs, cols), mx, my):
+                    return fs, cols, spot, 1
+        if fixed:                                        # the user's range is not changed: the place with the fewest curves
+            for fs in np.arange(6, 3.9, -0.5):
+                for cols in real:
+                    if spot := _free_spot(count, *size(fs, cols), mx, my, any_spot=True):
+                        return fs, cols, spot, 1
+        best = None
+        for fs in np.arange(min(top, 8), 3.9, -0.5):     # the flattest one with letters that can still be read
+            fit = [(size(fs, c)[1], c) for c in real if size(fs, c)[0] + 2 * mx <= 1]
+            if fit and (best is None or min(fit)[0] < best[0] - 0.02):
+                best = (*min(fit), fs)
+            if fit and min(fit)[0] <= 0.3:
+                break
+        if best is None:
+            best = (size(4, 1)[1], 1, 4.0)
+        h, cols, fs = best
+        room = max(0.08, 1 - names - my - h - my)        # the curves end here, however low: they never run into the legend
+        return fs, cols, (mx, 1 - names - my - h), 1 if fixed else _highest(axes) / room
+
+    while True:
+        fs, cols, spot, grow = choose()
+        if (fs, cols) in exact:
+            break
+        # Small letters are rounded to whole pixels, so a legend can be a third larger than the size it was scaled from
+        box = _legend(top_ax, handles, labels, fs, cols).get_window_extent(seen)
+        exact[fs, cols] = box.width * points, box.height * points
+    if grow > 1:
+        for a in axes:                                   # same factor for both, so the zeros stay level
+            lo, hi = a.get_ylim()
+            a.set_ylim(lo, lo * (hi / lo) ** grow if a.get_yscale() == "log" else lo + (hi - lo) * grow)
+    return _legend(top_ax, handles, labels, fs, cols, spot)
+
+
+def has_legend(ax):
+    """A single unnamed curve needs no legend."""
+    return len(ax.get_legend_handles_labels()[1]) > 1
+
+
+def _tick_chars(ax):
+    ticks = [v for v in ax.get_yticks() if ax.get_ylim()[0] <= v <= ax.get_ylim()[1]]
+    texts = ax.yaxis.get_major_formatter().format_ticks(ticks)
+    return max((3.2 if "$" in t else len(t) for t in texts), default=3)      # "$" = power of ten
+
+
+def _place(axes, w_pt, h_pt, st: Style, top_pt=0.0):
+    """Margins worked out from the text size, so panels line up and nothing is cut off."""
+    def side(ax):
+        return (st.label_pt * 1.3 + st.tick_pt * (0.56 * _tick_chars(ax) + 0.5) + 6) / w_pt
+    left = side(axes[0])
+    right = side(axes[1]) if len(axes) > 1 else (st.tick_pt * 0.9) / w_pt
+    bottom = (st.label_pt * 1.4 + st.tick_pt * 1.4 + 2) / h_pt
+    top = (top_pt + st.frame_lw + 2) / h_pt
+    for a in axes:
+        a.set_position([left, bottom, max(0.05, 1 - left - right), max(0.05, 1 - bottom - top)])
+
+
+def shorten(text, n):
+    return text if len(text) <= n else text[: n // 2 - 1] + "…" + text[-(n // 2 - 1):]
+
+
+DEPTH = {"nm": 0.1, "Å": 1.0, "µm": 1e-4}                      # from Å
+# axis name: (name in the axis window, log scale unless the user changes it)
+AXES = {"x": ("Depth", False), "ions": ("Implanted ions", False), "vacancies": ("Vacancies", False), "dpa": ("NRT-dpa", False), "loss": ("Electronic energy loss", False), "nuclear": ("Nuclear energy loss", False), "lateral": ("Lateral spread", False),
+        "y3": ("Lateral position", False), "T": ("Recoil energy", True), "pka": ("Recoils", True), "share": ("Share of recoils", False),
+        "E": ("Ion energy", True), "stop": ("Electronic stopping", True), "nstop": ("Nuclear stopping", True), "range": ("Projected range", True)}
+
+
+@dataclass
+class Curve:
+    label: str
+    x: np.ndarray
+    y: np.ndarray
+    color: str | None = None
+    ls: object = "-"
+    marker: bool = False       # points without a line
+    group: int | None = None
+
+
+@dataclass
+class View:
+    """Everything one plot shows, without colors and sizes"""
+    curves: list
+    x: str                     # name of the x axis in AXES
+    xlabel: str
+    y: str
+    ylabel: str
+    xunit: str = ""
+    yunit: str = ""
+    layers: list = _field(default_factory=list)              # [(name, from, to), ...] in the unit of the x axis
+    right: "View | None" = None                              # a second y axis
+    xlim: tuple | None = None
+    title: str = ""
+    zero: bool = True                                        # the y axis starts at 0
+    square: bool = False
+
+
+def is_log(st, name):
+    a = st.axes.get(name)
+    return AXES[name][1] != bool(a and a.alt)
+
+
+def _log(ax, which, st, values):
+    """Log axis whose range is not ruled by a few very small numbers"""
+    v = np.concatenate([np.asarray(c, float) for c in values]) if values else np.array([])
+    v = v[np.isfinite(v) & (v > 0)]
+    (ax.set_xscale if which == "x" else ax.set_yscale)("log")
+    if v.size:
+        top = v.max()
+        lo = v.min() if which == "x" else max(v.min(), top * 1e-5)
+        (ax.set_xlim if which == "x" else ax.set_ylim)(lo / 1.15 if which == "x" else 10 ** np.floor(np.log10(lo)), top * (1.15 if which == "x" else 2.5))
+    lo, hi = ax.get_xlim() if which == "x" else ax.get_ylim()
+    decades = np.log10(hi / lo)
+    most = 4 if st.label_pt > 14 else 7
+    axis = ax.xaxis if which == "x" else ax.yaxis
+    axis.set_major_locator(LogLocator(numticks=max(3, min(most, int(decades) + 2))))
+    axis.set_minor_locator(LogLocator(subs=np.arange(2, 10), numticks=200) if decades < 7 else LogLocator(numticks=200))
+    ax.tick_params(axis=which, which="minor", direction="in", width=st.frame_lw * 0.5, length=max(2, st.tick_pt * 0.2), color=INK, labelbottom=False, labelleft=False, labelright=False)
+
+
+def _powers(v):
+    """(factor, "10^20 ") for numbers that are too large or small for the axis. The power goes to the unit"""
+    m = np.nanmax(np.abs(v)) if v.size else 0
+    if not m or 0.01 <= m < 1e4:
+        return 1.0, ""
+    e = int(np.floor(np.log10(m)))
+    return 10.0 ** -e, f"10$^{{{e}}}$ "
+
+
+def _mathy(unit):
+    return unit.replace("cm⁻³", "cm$^{-3}$").replace("nm⁻¹", "nm$^{-1}$").replace("ion⁻¹", "ion$^{-1}$").replace("−", "-")
+
+
+def _side(ax, view, st, colors, single, right=False):
+    """Curves and y axis of one side"""
+    log = is_log(st, view.y)
+    keep = np.concatenate([np.asarray(c.y, float) for c in view.curves]) if view.curves else np.array([])
+    keep = keep[np.isfinite(keep)]
+    k, power = (1.0, "") if log else _powers(keep)
+    for c, (color, ls) in zip(view.curves, colors):
+        y = np.asarray(c.y, float) * k
+        y = np.where(y > 0, y, np.nan) if log else y
+        x = np.asarray(c.x, float)
+        if is_log(st, view.x):
+            y = np.where(x > 0, y, np.nan)
+        if c.marker:
+            ax.plot(x, y, ls="", marker="o", ms=st.line_lw * (0.9 if x.size > 3000 else 1.7), mec="none", mfc=color, alpha=0.55 if x.size > 1500 else 0.8, label=c.label)
+        else:
+            ax.plot(x, y, color=color, ls=ls, lw=st.line_lw, label=c.label)
+    n = 4 if st.label_pt > 14 else 6
+    unit = _mathy(f"{power}{view.yunit}".strip())
+    _dress(ax, st, "" if right else _mathy(view.xlabel) + (f" ({view.xunit})" if view.xunit else ""), view.ylabel + (f" ({unit})" if unit else ""),
+           single or INK, nx=n, ny=n)
+    if log:
+        _log(ax, "y", st, [np.asarray(c.y, float) for c in view.curves])
+    elif view.zero and keep.size and keep.min() >= 0:
+        ax.set_ylim(0, (keep.max() * k or 1) * 1.12)
+    ax.fv_factor = k
+    if right:
+        ax.yaxis.set_label_position("right")
+        ax.yaxis.tick_right()
+        ax.tick_params(axis="y", which="both", left=False, right=True)
+    return k, unit
+
+
+def draw(ax, view, st: Style, looks=None):
+    """One plot. looks: [(color, line style), ...] of the curves"""
+    looks = looks or curve_colors(PALETTES["Default"], len(view.curves))
+    looks = [(c.color or a, c.ls if c.ls != "-" else b) for c, (a, b) in zip(view.curves, looks)]
+    two = view.right is not None and view.right.curves
+    names = len(view.curves) == 1 and two
+    k, unit = _side(ax, view, st, looks, st.a_color if names else None)
+    axes = [(ax, view, k, unit)]
+    if two:
+        ax2 = ax.twinx()
+        k2, unit2 = _side(ax2, view.right, st, [(c.color or (st.b_color if names else a), c.ls) for c, (a, _) in zip(view.right.curves, looks)], st.b_color if names else None, True)
+        axes.append((ax2, view.right, k2, unit2))
+    if is_log(st, view.x):
+        _log(ax, "x", st, [np.asarray(c.x, float) for c in view.curves])
+        if view.xlim:
+            ax.set_xlim(max(view.xlim[0], ax.get_xlim()[0]), view.xlim[1])
+    elif view.xlim:
+        ax.set_xlim(*view.xlim)
+    for a, v, kk, u in axes:
+        _apply(a, "y", v.y, u, st, kk)
+    _apply(ax, "x", view.x, view.xunit, st)
+    if view.square:
+        ax.set_aspect("equal", adjustable="datalim")
+    if st.layers and len(view.layers) > 1:
+        _layers(ax, view.layers, st)
+
+
+def _layers(ax, layers, st):
+    """Tints behind the layers. The names are written by name_layers when the size of the plot is known"""
+    lo, hi = ax.get_xlim()
+    ax.fv_layers = []
+    for i, (name, a, b) in enumerate(layers):
+        a, b = max(a, lo), min(b, hi)
+        if b > a:
+            ax.axvspan(a, b, color=TINTS[i % len(TINTS)], lw=0, zorder=0)
+            ax.fv_bands = [*getattr(ax, "fv_bands", ()), (a, b)]
+            ax.fv_layers.append((name, a, b))
+
+
+def name_layers(axes, w_pt, h_pt, st):
+    """Names of the layers along the top, where they fit. The curves stay below them. Returns the height they take"""
+    ax = axes[0]
+    size = max(6.0, st.tick_pt * 0.72)
+    log = ax.get_xscale() == "log"
+    lo, hi = ax.get_xlim()
+
+    def at(v):
+        return np.log(v / lo) / np.log(hi / lo) if log else (v - lo) / (hi - lo)
+    out = []
+    for name, a, b in getattr(ax, "fv_layers", ()):
+        a, b = at(max(a, lo) if log else a), at(b)
+        if _text_width(name, size) + 4 <= (b - a) * w_pt:
+            out.append((name, (a + b) / 2))
+    if not out:
+        return
+    room = (size * 1.25 + 3) / h_pt
+    for a in axes:                                       # a little space above the curves, unless the user set the range
+        s = st.axes.get(a.fv_axes["y"][0])
+        if s and s.hi is not None:
+            continue
+        y0, y1 = a.get_ylim()
+        a.set_ylim(y0, y0 * (y1 / y0) ** (1 / (1 - room)) if a.get_yscale() == "log" else y0 + (y1 - y0) / (1 - room * 0.8))
+    for name, x in out:
+        t = ax.text(x, 1 - 3 / h_pt, name, transform=ax.transAxes, ha="center", va="top", fontsize=size, color="#4A525C")
+        t.set_in_layout(False)
+    ax.fv_top = room
+
+
+def fine_dpi(dpi):
+    """Letters are rounded to whole pixels, so a coarse figure is arranged and drawn at a multiple of its resolution and then reduced"""
+    return dpi * max(1, ceil(FINE / dpi))
+
+
+def figure(view, st: Style, looks=None) -> Figure:
+    """One panel of the exact size, with the legend inside when there is more than one curve."""
+    fig = Figure(figsize=st.size_in, dpi=fine_dpi(st.dpi))               # arranged as it will be saved
+    ax = fig.add_axes([0, 0, 1, 1])
+    draw(ax, view, st, looks)
+    finish(fig, st, *(v * 72 for v in st.size_in))
+    return fig
+
+
+def _fit_titles(axes, w, h):
+    """A title longer than its axis gets smaller letters"""
+    for a in axes:
+        for t, room in ((a.xaxis.label, w), (a.yaxis.label, h)):
+            if t.get_text() and (long := _text_width(t.get_text(), t.get_fontsize())) > room:
+                t.set_fontsize(max(6, t.get_fontsize() * room / long))
+
+
+def finish(fig, st, w, h):
+    _place(fig.axes, w, h, st)
+    ax = fig.axes[0]
+    box = ax.get_position()
+    _fit_titles(fig.axes, 2 * w * min(box.x0 + box.width / 2, 1 - box.x0 - box.width / 2) - 4, 2 * h * min(box.y0 + box.height / 2, 1 - box.y0 - box.height / 2) - 4)
+    name_layers(fig.axes, box.width * w, box.height * h, st)
+    if has_legend(ax):
+        for _ in range(4):                               # a new y range can change the margins, and then the space for the legend
+            before = ax.get_position()
+            legend_inside(fig.axes, before.width * w, before.height * h, st)
+            _place(fig.axes, w, h, st)
+            if np.allclose(before.bounds, ax.get_position().bounds, atol=1e-4):
+                break
+    else:
+        _place(fig.axes, w, h, st)

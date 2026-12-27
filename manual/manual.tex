@@ -1,0 +1,205 @@
+% SPDX-License-Identifier: GPL-3.0-only
+% IonImplantView user manual. Build it with:  python manual/make_manual.py   (needs XeLaTeX; it also makes the pictures)
+\documentclass[11pt,a4paper]{article}
+\providecommand{\ver}{0.0}\providecommand{\when}{\today}
+\usepackage{amsmath,amssymb}
+\usepackage{fontspec}
+\setmainfont{Latin Modern Roman}\setsansfont{Latin Modern Sans}\setmonofont{Latin Modern Mono}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{graphicx,float,xcolor,tikz,booktabs,tabularx,enumitem,microtype,parskip,caption,fancyhdr,needspace}
+\definecolor{ferro}{HTML}{1B7F45}\definecolor{mark}{HTML}{C2185B}\definecolor{url}{HTML}{174F9C}
+\usepackage[colorlinks,linkcolor=ferro,citecolor=ferro,urlcolor=url,pdftitle={IonImplantView \ver\ User Manual},pdfauthor={Shahbaz Afzal},pdfsubject={Analysis of ion implantation simulated with SRIM}]{hyperref}
+\newcommand{\ui}[1]{{\sffamily\bfseries #1}}                      % buttons, menus and fields
+\newcommand{\doi}[1]{\href{https://doi.org/#1}{doi:#1}}
+\newcommand{\code}[1]{{\ttfamily #1}}
+\newcommand{\shot}[3]{\begin{figure}[H]\centering{\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.3pt}\fcolorbox{black!25}{white}{\includegraphics[width=#1\linewidth]{img/#2.png}}}\caption{#3}\end{figure}}
+\newenvironment{tab}[1]{\par\addvspace{4pt}\noindent\small\renewcommand{\arraystretch}{1.22}\tabularx{\linewidth}{#1}\toprule}{\bottomrule\endtabularx\par\addvspace{6pt}}
+\newsavebox{\hintbox}
+\newenvironment{hint}{\par\addvspace{4pt}\begin{lrbox}{\hintbox}\begin{minipage}{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}}{\end{minipage}\end{lrbox}\noindent\fcolorbox{ferro}{ferro!6}{\usebox{\hintbox}}\par\addvspace{6pt}}
+\setlist{itemsep=2pt,topsep=3pt,parsep=0pt}
+\captionsetup{font=small,labelfont=bf,skip=5pt}
+\graphicspath{{./}}
+\pagestyle{fancy}\fancyhf{}\fancyhead[L]{\small\itshape IonImplantView \ver\ User Manual}\fancyhead[R]{\small\itshape\nouppercase{\leftmark}}\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.3pt}\setlength{\headheight}{14pt}
+\setcounter{tocdepth}{2}\newcommand{\tight}{\setlength{\parskip}{0pt}}\emergencystretch=2em
+\begin{document}
+\begin{titlepage}\centering
+\vspace*{32mm}
+\includegraphics[width=34mm]{img/logo.png}\par\vspace{14mm}
+{\Huge\bfseries IonImplantView\par}\vspace{5mm}
+{\LARGE User Manual\par}\vspace{4mm}
+{\Large Version \ver\par}\vspace{14mm}
+{\large From SRIM files to finished figures: ion distribution, vacancies,\\NRT-dpa, and electronic and nuclear energy loss\par}
+\vfill
+{\large\bfseries Shahbaz Afzal\par}\vspace{4mm}
+\href{https://connectlattice.net}{connectlattice.net}\quad\textbullet\quad\href{mailto:shahbazafzal2216@gmail.com}{shahbazafzal2216@gmail.com}\par\vspace{4mm}
+\when\par\vspace{12mm}
+\end{titlepage}
+\setcounter{page}{2}
+{\small\tight\tableofcontents}
+\vspace{8mm}
+\noindent All pictures show made-up curves with invented layer names, not calculated or measured data. The program itself contains no data. Words in \ui{bold sans serif} are buttons, menus and fields in the program.
+\clearpage
+
+\section{Quick start}
+\shot{0.62}{start}{The start screen.}
+\begin{enumerate}
+  \item When a TRIM calculation is finished, SRIM keeps its tables in the folder \code{SRIM Outputs}. Copy them to a folder of their own, because the next calculation overwrites them.
+  \item Choose \ui{Open files\ldots} and pick one of them, for example \code{VACANCY.txt}. The other files of the calculation are read with it.
+  \item Type the \ui{Fluence} in ions/cm\textsuperscript{2} and choose \ui{Apply to all}. This is the only number that is not in the files. Write it in E units, such as \code{1e16} or \code{1.78e16}. Several values give one curve each: \code{1e12; 1e16; 1e18}.
+  \item Look at the tabs \ui{Ions}, \ui{Vacancies} and \ui{NRT-dpa}. \ui{Overview} shows ions and damage together.
+  \item \ui{Export\ldots} saves figures and data, \ui{Open in Origin} draws the visible plot in Origin.
+\end{enumerate}
+\shot{1}{main}{The window. Left: calculations, fluence, input and settings. Right: plot, notes and results.}
+
+\section{Files of SRIM}\label{files}
+\begin{tab}{@{}lX@{}}
+\textbf{File} & \textbf{Used for}\\\midrule
+\code{TDATA.txt} & Ion, energy, angle, layers, density, composition, displacement energies, backscattered and transmitted ions\\
+\code{RANGE.txt} & Ion distribution, projected range, straggling; displaced atoms of every element (full cascades)\\
+\code{VACANCY.txt} & Vacancies\\
+\code{E2RECOIL.txt}, \code{IONIZ.txt}, \code{PHONON.txt} & Energy loss, and damage energy for the NRT-dpa\\
+\code{NOVAC.txt}, \code{LATERAL.txt} & Replacements, lateral spread\\
+\code{RANGE\_3D.txt} & Final positions of the ions\\
+\code{COLLISON.txt} & Recoil spectra. Tick \emph{Collision Details} in SRIM before the calculation\\
+\code{TRIM.IN} & Exact thickness of the layers, if it is there\\
+Stopping / Range Tables & Tab \ui{Stopping}\\
+\end{tab}
+The files are recognized by their content, so you may rename them. \ui{Import} $\rightarrow$ \ui{Folder\ldots} also reads subfolders. \code{TRANSMIT.txt}, \code{BACKSCAT.txt} and \code{SPUTTER.txt} are not used in this version.
+
+\begin{hint}
+\textbf{Thickness of the layers.} SRIM rounds the thickness to one digit in some files, also in \code{TDATA.txt}. IonImplantView takes it from the file that gives the most digits, usually \code{IONIZ.txt} or \code{E2RECOIL.txt}. Compare it with your input in the table of layers.
+\end{hint}
+
+\subsection{Quick and full calculation}
+The column \ui{Mode} tells which \emph{Type of TRIM Calculation} was chosen in SRIM. Both are read in the same way.
+
+\begin{tab}{@{}lXX@{}}
+ & \textbf{Quick} & \textbf{Full}\\\midrule
+Name in SRIM & Ion Distribution and Quick Calculation of Damage & Detailed Calculation with full Damage Cascades\\
+Method & Kinchin--Pease estimate & Every recoil is followed\\
+\code{VACANCY.txt} separates & Vacancies by ions and by recoils & Vacancies of every element\\
+Vacancies & Close to the NRT number & Too many for dpa, see section~\ref{dpa}\\
+\end{tab}
+
+\section{Plots}
+\subsection{Ions}
+Choose ions/cm\textsuperscript{3}, atomic percent, ppm or, without a fluence, percent per nm. The legend looks for an empty place by itself. When there is none, the y axis gets longer, so that the legend covers neither a curve nor the frame.
+\shot{0.85}{ions}{Ion distribution for three fluences.}
+
+\subsection{Vacancies and elements}
+The boxes above the plot choose what is drawn. For full cascades there is one box for every element of the target; an element that is in several layers is one curve. For quick calculations the boxes are \ui{By ions} and \ui{By recoils}.
+\begin{itemize}
+  \item One box ticked: a curve for every ticked calculation and fluence.
+  \item Several boxes ticked: the selected calculation at the fluence chosen above the plot.
+\end{itemize}
+\shot{0.85}{elements}{Vacancies of single elements in a target with three layers.}
+
+\subsection{NRT-dpa}
+Displacements per atom for every calculation and fluence. Section~\ref{dpa} gives the equations.
+\shot{0.85}{dpa}{NRT-dpa.}
+
+\subsection{Energy loss}
+Electronic energy loss $S_e$ on the left axis and nuclear energy loss $S_n$ on the right axis. The list \ui{Show} also has both on one axis, ionization by recoils, phonons and the damage energy. The tab \ui{Stopping} draws the same two quantities against the ion energy from the Stopping / Range Tables of SRIM.
+\shot{0.85}{loss}{Electronic and nuclear energy loss with two y axes.}
+
+\subsection{Recoils}
+The energy spectrum of the first recoils, and the share of recoils or vacancies that comes from recoils above an energy $T$. This needs \code{COLLISON.txt}.
+\shot{0.72}{recoils}{Spectrum of the first recoils.}
+
+\subsection{Settings of a plot}
+\ui{Axes\ldots} sets range, increment, minor ticks, and linear or log scale. \ui{Smooth} averages neighboring bins, never across the border of two layers, and only in the plots. A click on a color in the list of calculations changes it.
+
+\section{Several calculations}
+Ticked calculations are plotted together. The menu \ui{Calculations} has two functions to combine them.
+
+\textbf{Join a fine and a coarse calculation.} SRIM always divides the plotting window into 100 bins. For a thin film on a thick substrate, calculate twice: once with a small window for the film, and once for the whole depth. Both become one profile, with the fine bins above the chosen depth and the coarse ones below.
+
+\textbf{Add up several energies.} Give every calculation its own fluence, select them and choose this function. The result is the sum of the profiles, for example for a flat distribution.
+\shot{1}{add}{Three energies and their sum.}
+
+\section{Export and Origin}
+\shot{0.9}{export}{The Export window.}
+The standard figure is 80 $\times$ 60 mm at 600 dpi as TIFF. \code{Origin\_data.xlsx} holds all profiles over the whole depth, with names, units and comments in the first three rows. \code{Results.xlsx} holds the numbers of the table, layer by layer, and the method used. \ui{Open in Origin} needs Origin 2021 or later on the same computer.
+
+\section{How the values are calculated}\label{calc}
+All tables of SRIM hold values for one ion. The depth in a table is the lower border of a bin, so a value belongs to the middle of its bin, $x_k = z_k - \Delta z/2$. In the equations, $\Phi$ is the fluence (ions/cm\textsuperscript{2}), $N$ the atomic density of the layer (atoms/cm\textsuperscript{3}), and the factor $10^{8}$ converts \AA\textsuperscript{$-1$} to cm\textsuperscript{$-1$}.
+
+\subsection{Ions}
+With $R(x)$ from \code{RANGE.txt}, in (atoms/cm\textsuperscript{3})/(atoms/cm\textsuperscript{2}), the concentration and the atomic percent are
+\begin{equation}
+C(x) = R(x)\,\Phi, \qquad c_{\mathrm{at.\%}} = 100\,\frac{C}{C+N}.
+\end{equation}
+Projected range and straggling are the mean and the standard deviation of the profile:
+\begin{equation}
+R_p = \frac{\sum_k x_k R_k \Delta z}{\sum_k R_k \Delta z}, \qquad \Delta R_p^2 = \frac{\sum_k (x_k-R_p)^2 R_k \Delta z}{\sum_k R_k \Delta z}.
+\end{equation}
+
+\subsection{Vacancies}
+With $v(x)$ in vacancies/(\AA\ ion) from \code{VACANCY.txt},
+\begin{equation}
+N_v(x) = 10^{8}\, v(x)\,\Phi, \qquad
+v = \begin{cases} v_{\mathrm{ions}} + v_{\mathrm{recoils}} & \text{quick}\\ \sum_{\mathrm{elements}} v_i & \text{full cascades.}\end{cases}
+\end{equation}
+In a full calculation the first column counts knock-ons, not vacancies, and is left out \cite{lin}. The sum then agrees with the total that SRIM prints at the top of the file.
+
+\subsection{NRT-dpa}\label{dpa}
+The damage energy per \AA\ and ion is taken in the form that Lin et al.\ recommend \cite{lin}:
+\begin{equation}\label{tdam}
+T_{\mathrm{dam}} = \underbrace{\sum_{\mathrm{elements}} E_{\mathrm{absorbed}}}_{\text{\code{E2RECOIL}}} \;-\; \underbrace{E_{\mathrm{ioniz,\,recoils}}}_{\text{\code{IONIZ}}} \;+\; \underbrace{E_{\mathrm{phonons,\,ion}}}_{\text{\code{PHONON}}}.
+\end{equation}
+The model of Norgett, Robinson and Torrens \cite{nrt} gives the displacements, and with them the dpa:
+\begin{equation}\label{nrt}
+\nu = \frac{0.8\,T_{\mathrm{dam}}}{2E_d}, \qquad \mathrm{dpa}(x) = \frac{10^{8}\,\nu(x)\,\Phi}{N}.
+\end{equation}
+For a compound, $E_d$ is the average of Ghoniem and Chou \cite{ghoniem} over the elements with the atomic fractions $S_i$:
+\begin{equation}
+E_d = \left[\sum_i \frac{S_i}{E_{d,i}}\right]^{-1}.
+\end{equation}
+The values $E_{d,i}$ are the displacement energies you entered in SRIM; they are read from \code{TDATA.txt}. Equations (\ref{tdam}) and (\ref{nrt}) are used for quick and for full calculations.
+
+\textbf{Example.} A compound with 50~\% of each element and $E_d$ = 30 and 20~eV has $E_d$ = 24~eV. With 2.0~eV/\AA\ absorbed, 0.6~eV/\AA\ ionization by recoils and 0.2~eV/\AA\ phonons by the ion, $T_{\mathrm{dam}}$ = 1.6~eV/\AA\ and $\nu$ = 0.0267 per \AA\ and ion. For $\Phi = 10^{16}$ cm\textsuperscript{$-2$} and $N = 8\times10^{22}$ cm\textsuperscript{$-3$} this is 0.33 dpa.
+
+\textbf{Two other choices} are in the list \ui{NRT-dpa from}:
+\begin{itemize}
+  \item \ui{Damage energy, from phonons}: $T_{\mathrm{dam}}$ = phonons by recoils + vacancies $\times$ lattice binding energy \cite{lin}. Use it as a check; both forms should agree within a few percent.
+  \item \ui{Vacancies of VACANCY.txt}: $\mathrm{dpa} = 10^{8} v\,\Phi/N$. For quick calculations this is common \cite{stoller}. For full cascades it is about 1.5 to 3 times too high \cite{agarwal,lin}.
+\end{itemize}
+When a file for equation~(\ref{tdam}) is missing, the program takes one of these and says so in the yellow note.
+
+\subsection{Energy loss}
+$S_e$ is the ionization by the ion (\code{IONIZ.txt}, first column) and $S_n$ the energy it transfers to recoils (\code{E2RECOIL.txt}, first column). Together they are the energy loss of the ion. Ionization by recoils is not added to $S_e$, because $S_n$ already contains it.
+
+\subsection{Layer by layer}
+A bin that lies in two layers is divided between them in proportion to its length in each. For a layer from $a$ to $b$, the mean dpa is $10^{8}\,\Phi\int_a^b \nu\,dx / [(b-a)N]$.
+
+\subsection{Limits}
+SRIM treats the target as amorphous, at 0~K, and not changed by the ions \cite{srim}. It ignores recombination, sputtering and diffusion.
+\begin{itemize}
+  \item At high fluence there can be more vacancies per cm\textsuperscript{3} than atoms. This is the number of vacancies ever made. Report it as produced vacancies or as dpa, not as remaining defects.
+  \item The deposited energy varies more from bin to bin than the vacancies. Use 10,000 ions or more, and more for thin bins.
+  \item A peak of the dpa in the first bins below the surface can be an artefact of the damage energy \cite{lin}.
+\end{itemize}
+
+\textbf{What to write in a paper.} State the SRIM version, the mode, the number of ions, the displacement and lattice binding energies, the density of every layer, and the equation for the damage energy. The sheet \emph{Method} in \code{Results.xlsx} lists most of this.
+
+\section{Problems}
+\begin{tab}{@{}lX@{}}
+\textbf{What you see} & \textbf{What to do}\\\midrule
+Needs fluence & Type the fluence on the left. Until then the plots show values for one ion.\\
+Check note & Read the yellow note below the plot.\\
+Noisy curves & Calculate more ions in SRIM.\\
+No boxes for elements & The file comes from a quick calculation. Only full cascades separate the elements.\\
+Two calculations in one row & Files of different calculations with the same header are told apart by their names. Keep every calculation in its own folder.\\
+Origin does not open & Origin 2021 or later is needed. See \ui{Help} $\rightarrow$ \ui{Details of the last plot in Origin\ldots}\\
+\end{tab}
+
+\begin{thebibliography}{9}
+\bibitem{lin} Y.-R. Lin, S. J. Zinkle, C. J. Ortiz, J.-P. Crocombette, R. Webb, R. E. Stoller, Predicting displacement damage for ion irradiation: Origin of the overestimation of vacancy production in SRIM full-cascade calculations, \emph{Curr. Opin. Solid State Mater. Sci.} \textbf{27}, 101120 (2023).
+\bibitem{nrt} M. J. Norgett, M. T. Robinson, I. M. Torrens, A proposed method of calculating displacement dose rates, \emph{Nucl. Eng. Des.} \textbf{33}, 50 (1975).
+\bibitem{ghoniem} N. M. Ghoniem, S. P. Chou, Binary collision Monte Carlo simulations of cascades in polyatomic ceramics, \emph{J. Nucl. Mater.} \textbf{155--157}, 1263 (1988). \doi{10.1016/0022-3115(88)90508-9}
+\bibitem{stoller} R. E. Stoller, M. B. Toloczko, G. S. Was, A. G. Certain, S. Dwaraknath, F. A. Garner, On the use of SRIM for computing radiation damage exposure, \emph{Nucl. Instrum. Methods B} \textbf{310}, 75 (2013). \doi{10.1016/j.nimb.2013.05.008}
+\bibitem{agarwal} S. Agarwal, Y. Lin, C. Li, R. E. Stoller, S. J. Zinkle, On the use of SRIM for calculating vacancy production: Quick calculation and full-cascade options, \emph{Nucl. Instrum. Methods B} \textbf{503}, 11 (2021). \doi{10.1016/j.nimb.2021.06.018}
+\bibitem{srim} J. F. Ziegler, M. D. Ziegler, J. P. Biersack, SRIM -- The stopping and range of ions in matter (2010), \emph{Nucl. Instrum. Methods B} \textbf{268}, 1818 (2010). \doi{10.1016/j.nimb.2010.02.091}
+\end{thebibliography}
+\end{document}
