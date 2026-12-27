@@ -45,7 +45,7 @@
 \shot{0.62}{start}{The start screen.}
 \begin{enumerate}
   \item When a TRIM calculation is finished, SRIM keeps its tables in the folder \code{SRIM Outputs}. Copy them to a folder of their own, because the next calculation overwrites them.
-  \item Choose \ui{Open files\ldots} and pick one of them, for example \code{VACANCY.txt}. The other files of the calculation are read with it.
+  \item Choose \ui{Open files\ldots} and pick the files you need, for example \code{RANGE.txt}, \code{VACANCY.txt} and \code{TDATA.txt}. Only the files you pick are read; files of the same calculation opened later join it. \ui{Import} $\rightarrow$ \ui{Folder\ldots} reads every file of a folder you choose. The list \ui{Imported files} shows them all; a right-click takes one out again.
   \item Type the \ui{Fluence} in ions/cm\textsuperscript{2} and choose \ui{Apply to all}. This is the only number that is not in the files. Write it in E units, such as \code{1e16} or \code{1.78e16}. Several values give one curve each: \code{1e12; 1e16; 1e18}.
   \item Look at the tabs \ui{Ions}, \ui{Vacancies} and \ui{NRT-dpa}. \ui{Overview} shows ions and damage together.
   \item \ui{Export\ldots} saves figures and data, \ui{Open in Origin} draws the visible plot in Origin.
@@ -60,7 +60,8 @@
 \code{VACANCY.txt} & Vacancies\\
 \code{E2RECOIL.txt}, \code{IONIZ.txt}, \code{PHONON.txt} & Energy loss, and damage energy for the NRT-dpa\\
 \code{NOVAC.txt}, \code{LATERAL.txt} & Replacements, lateral spread\\
-\code{RANGE\_3D.txt} & Final positions of the ions\\
+\code{RANGE\_3D.txt} & Final positions of the ions; tab \ui{3D}\\
+3D files of TRIM & \code{Range-3D.txt}, \code{Vacancy-3D.txt}, \code{Displace-3D.txt}, \code{Replace-3D.txt}, \code{Recoil-3D.txt}, \code{Ioniz-3D.txt} and \code{Phonon-3D.txt}, saved from the 3D plots of TRIM; tab \ui{3D}\\
 \code{COLLISON.txt} & Recoil spectra. Tick \emph{Collision Details} in SRIM before the calculation\\
 \code{TRIM.IN} & Exact thickness of the layers, if it is there\\
 Stopping / Range Tables & Tab \ui{Stopping}\\
@@ -107,6 +108,10 @@ Electronic energy loss $S_e$ on the left axis and nuclear energy loss $S_n$ on t
 The energy spectrum of the first recoils, and the share of recoils or vacancies that comes from recoils above an energy $T$. This needs \code{COLLISON.txt}.
 \shot{0.72}{recoils}{Spectrum of the first recoils.}
 
+\subsection{3D}
+A quantity over depth and position across the beam, as in the 3D plots of TRIM. \ui{Show} chooses ions, vacancies, dpa from vacancies or displacements, displacements, replacements, recoils, ionization or phonons from the 3D files of TRIM, or the ions counted in cells from \code{RANGE\_3D.txt}. Drag the plot with the mouse to turn it; the export keeps the angle. The red line is the depth profile, the sum across the beam, drawn along the beam and scaled to the highest cell. For ions the box gives range, straggle, skewness and kurtosis, for the other quantities the number or energy per ion. Without a fluence the values are per ion, as in the files. With a fluence $\Phi$ the ions become $R\,\Phi$ and the others $V\cdot10^8\,\Phi$; dpa $= V\cdot10^8\,\Phi/n$, which for full cascades is about 1.5 to 3 times too high (section~\ref{dpa}).
+\shot{0.85}{map3d}{3D ion distribution.}
+
 \subsection{Settings of a plot}
 \ui{Axes\ldots} sets range, increment, minor ticks, and linear or log scale. \ui{Smooth} averages neighboring bins, never across the border of two layers, and only in the plots. A click on a color in the list of calculations changes it.
 
@@ -120,7 +125,7 @@ Ticked calculations are plotted together. The menu \ui{Calculations} has two fun
 
 \section{Export and Origin}
 \shot{0.9}{export}{The Export window.}
-The standard figure is 80 $\times$ 60 mm at 600 dpi as TIFF. \code{Origin\_data.xlsx} holds all profiles over the whole depth, with names, units and comments in the first three rows. \code{Results.xlsx} holds the numbers of the table, layer by layer, and the method used. \ui{Open in Origin} needs Origin 2021 or later on the same computer.
+The standard figure is 80 $\times$ 60 mm at 600 dpi as TIFF. \code{Origin\_data.xlsx} holds all profiles over the whole depth, with names, units and comments in the first three rows. \code{Results.xlsx} holds the numbers of the table, layer by layer, and the method used. \ui{Open in Origin} needs Origin 2021 or later on the same computer, so it is there only on Windows. IonImplantView keeps no data; it only remembers the names of the last files you opened.
 
 \section{How the values are calculated}\label{calc}
 All tables of SRIM hold values for one ion. The depth in a table is the lower border of a bin, so a value belongs to the middle of its bin, $x_k = z_k - \Delta z/2$. In the equations, $\Phi$ is the fluence (ions/cm\textsuperscript{2}), $N$ the atomic density of the layer (atoms/cm\textsuperscript{3}), and the factor $10^{8}$ converts \AA\textsuperscript{$-1$} to cm\textsuperscript{$-1$}.

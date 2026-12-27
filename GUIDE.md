@@ -5,10 +5,12 @@ IonImplantView reads the output files of TRIM, the ion implantation part of SRIM
 ## Quick start
 
 1. In the TRIM window of SRIM, save the files when the calculation is finished. SRIM puts them in its folder `SRIM Outputs`. Copy them to a folder of their own, because the next calculation overwrites them.
-2. Choose **Open files…** and pick one file, for example `VACANCY.txt`. The other files in the same folder are read with it.
+2. Choose **Open files…** and pick the files you need, for example `RANGE.txt`, `VACANCY.txt` and `TDATA.txt`. Only the files you pick are read. Files of the same calculation that you open later join it. **Import folder…** reads every file of a folder you choose.
 3. Type the **fluence** in ions/cm² on the left and choose **Apply to all**. Write it in E units, such as `1e16` or `1.78e16`. Several values are possible: `1e12; 1e16; 1e18`.
 4. Look at the tabs **Ions**, **Vacancies** and **NRT-dpa**. **Overview** shows ions and damage in one plot.
-5. **Export…** saves figures and data. **Open in Origin** draws the visible plot in Origin.
+5. **Export…** saves figures and data. **Open in Origin** draws the visible plot in Origin (Windows only).
+
+The list **Imported files** under the calculations shows every file that was read, what it holds and to which calculation it belongs. Right-click a file to take it out again. IonImplantView keeps no data: it only remembers the names of the last files you opened (File → Recent files).
 
 ## Files
 
@@ -19,7 +21,8 @@ IonImplantView reads the output files of TRIM, the ion implantation part of SRIM
 | VACANCY.txt | Vacancies |
 | E2RECOIL.txt, IONIZ.txt, PHONON.txt | Energy loss, damage energy for the NRT-dpa |
 | NOVAC.txt, LATERAL.txt | Replacements, lateral spread |
-| RANGE_3D.txt | Final positions of the ions (tick “Ion Ranges” in the TRIM setup) |
+| RANGE_3D.txt | Final positions of the ions (tick “Ion Ranges” in the TRIM setup), tab 3D |
+| Range-3D.txt, Vacancy-3D.txt, Displace-3D.txt, Replace-3D.txt, Recoil-3D.txt, Ioniz-3D.txt, Phonon-3D.txt | The files TRIM saves from its 3D plots, tab 3D |
 | COLLISON.txt | Recoil spectra (tick “Collision Details”) |
 | TRIM.IN | Exact thickness of the layers, if it is there |
 | Stopping / Range Tables | Tab Stopping |
@@ -52,6 +55,7 @@ The box on the left shows what was read from TDATA.txt. You can change the name,
 - **Energy loss**: electronic and nuclear energy loss on two Y axes or on one, also ionization by recoils, phonons and damage energy.
 - **Legend**: it looks for an empty place by itself. When there is none, the y axis gets longer, so that the legend covers neither a curve nor the frame.
 - **Lateral**, **Recoils**, **Stopping**.
+- **3D**: a quantity over depth and position across the beam, as in the 3D plots of TRIM. **Show** chooses what: ions, vacancies, dpa from vacancies or displacements, displacements, replacements, recoils, ionization or phonons from the 3D files of TRIM, or the ions counted from RANGE_3D.txt. Drag the plot with the mouse to turn it; the export keeps the angle. The red line is the depth profile (the sum across the beam), drawn along the beam and scaled to the highest cell. For ions, the box gives range, straggle, skewness and kurtosis; for the others, the number (or energy) per ion. Without a fluence the values are per ion, as in the files; with a fluence they become concentrations: ions × Φ, the others × 10⁸ · Φ. dpa = vacancies (or displacements) × 10⁸ · Φ / n. For full cascades this is about 1.5 to 3 times too high, as for VACANCY.txt.
 
 **Axes…** sets range, increment, minor ticks and linear or log scale. **Smooth** averages neighboring bins in the plots only; tables and exported data stay as calculated.
 
@@ -82,5 +86,11 @@ All tables of SRIM are for one ion. The depth in a table is the lower border of 
 
 - **Needs fluence**: type it on the left.
 - **Curves are noisy**: calculate more ions in SRIM. Also join two calculations instead of using one with very thin bins.
-- **The NRT-dpa comes from VACANCY.txt**: E2RECOIL.txt, IONIZ.txt, PHONON.txt or TDATA.txt is missing in the folder.
+- **The NRT-dpa comes from VACANCY.txt**: E2RECOIL.txt, IONIZ.txt, PHONON.txt or TDATA.txt was not opened. Open it too.
+- **Vacancies or NRT-dpa are missing**: they need VACANCY.txt. Only the files you open are read.
 - **Origin does not open**: Origin 2021 or later is needed. See Help → Details of the last plot in Origin.
+- **The 3D tab is empty**: open the 3D files of TRIM (save them from the 3D plot window of TRIM) or RANGE_3D.txt.
+
+## Linux
+
+Download the `.AppImage`, make it executable (`chmod +x IonImplantView_*.AppImage`, or Properties → Permissions) and start it. Or unpack the `.tar.gz` and start `IonImplantView/IonImplantView`; `install_menu_entry.sh` in that folder puts it in the applications menu. It needs 64-bit Linux with glibc 2.35 or newer, for example Ubuntu 22.04, Debian 12 or Fedora 36. Open in Origin is not there, because Origin runs only on Windows.

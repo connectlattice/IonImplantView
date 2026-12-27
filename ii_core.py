@@ -23,6 +23,14 @@ KINDS = {"VACANCY": (r"Ion and Target VACANCY", "vacancies"), "RANGE": (r"ION an
          "COLLISON": (r"COLLISION HISTORY", "collisions"), "RANGE_3D": (r"File of Final Ion Positions", "ion positions"),
          "TRIMIN": (r"This file controls TRIM Calculations", "TRIM input"), "STOPPING": (r"Stopping Units =|SRIM version --->", "stopping table")}
 TABLES = ("VACANCY", "RANGE", "IONIZ", "PHONON", "E2RECOIL", "NOVAC", "LATERAL")
+# the files that TRIM saves from its 3D plots: kind: (title, what it holds, unit as SRIM writes it, name of the file)
+MAPS = {"MAP_IONS": (r"Final ION DISTRIBUTION", "ions", r"\(Atoms/cm3\)\s*/\s*\(Atoms/cm2\)", "Range-3D"),
+        "MAP_RECOILS": (r"Final RECOIL DISTRIBUTION", "recoils", r"\(Atoms/cm3\)\s*/\s*\(Atoms/cm2\)", "Recoil-3D"),
+        "MAP_REPLACEMENTS": (r"REPLACEMENT COLLISIONS", "replacements", r"Replacements\s*/\s*\(Angstrom-Ion\)", "Replace-3D"),
+        "MAP_VACANCIES": (r"Target Atom VACANCIES", "vacancies", r"Vacancies\s*/\s*\(Angstrom-Ion\)", "Vacancy-3D"),
+        "MAP_DISPLACEMENTS": (r"Target Atom DISPLACEMENTS", "displacements", r"Displacements\s*/\s*\(Angstrom-Ion\)", "Displace-3D"),
+        "MAP_IONIZATION": (r"IONIZATION", "ionization", r"eV\s*/\s*\(Angstrom-Ion\)", "Ioniz-3D"),
+        "MAP_PHONONS": (r"PHONONS", "phonons", r"eV\s*/\s*\(Angstrom-Ion\)", "Phonon-3D")}
 NOT_READ = {"TRANSMIT": r"TRANSMITted|TRANSMIT\.txt", "BACKSCAT": r"BACKSCATtered|BACKSCAT\.txt", "SPUTTER": r"SPUTTERED|SPUTTER\.txt", "EXYZ": r"EXYZ\.txt"}
 METHODS = (("auto", "Damage energy (standard)"), ("bal", "Damage energy, from phonons (check)"), ("vac", "Vacancies of VACANCY.txt"))
 _NUM = r"[-+]?\d+\.?\d*(?:[eE][-+]?\d+)?"
@@ -69,6 +77,7 @@ class Run:
     srim: dict = field(default_factory=dict)         # range statistics printed by SRIM
     positions: np.ndarray = None            # RANGE_3D.txt: depth, y, z of every ion
     recoils: dict = None                    # COLLISON.txt
+    maps: dict = field(default_factory=dict)         # the 3D files of TRIM: kind: {"z", "y", "step", "beam"}
     files: dict = field(default_factory=dict)
     label: str = ""
     warnings: list = field(default_factory=list)
@@ -76,7 +85,7 @@ class Run:
 
     @property
     def mode(self):
-        return "Quick" if self.quick else "Full"
+        return "Quick" if self.quick else "Full" if self.quick is False else "3D plots"
 
     @property
     def width(self):
@@ -106,6 +115,9 @@ class Run:
 # --------------------------------------------------------------------------
 def kind_of(text):
     head = text[:6000].replace("\r\n", "\n")
+    if re.search(r"special 3-D array", head):           # before the others: Ioniz-3D.txt has the title of IONIZ.txt
+        title = "\n".join(head.split("\n")[:6])
+        return next((k for k, (mark, *_) in MAPS.items() if re.search(mark, title, re.I)), None)
     for k, (mark, _) in KINDS.items():
         if re.search(mark, head):
             return k
@@ -196,6 +208,10 @@ def read_file(path):
     f = {"path": path, "title": _search(r"^=+ (.*?)\s*=+\s*$", text.replace("\r", "").split("\n")[0], str) or "",
          "ion": _search(r"Ion\s*=\s*([A-Z][a-z]?)\b", text, str), "energy": _search(r"Energy\s*=\s*([\d.,]+(?:E[-+]?\d+)?)\s*keV", text),
          "quick": bool(re.search(r"Kinchin-Pease Estimates", text)), "ions": _search(r"Total Ions calculated\s*=\s*([\d.,]+)", text) or 0}
+    if kind in MAPS:
+        f["layers"] = _layers(text.replace("\r", ""))
+        f["quick"] = None                    # these files do not say
+        return kind, {**f, **read_map(kind, text)}
     if kind == "RANGE_3D":
         rows = [re.findall(_NUM, x)[1:4] for x in text.splitlines() if re.match(r"\s*\d{5,}\s+[-\d]", x)]
         xyz = np.array([r for r in rows if len(r) == 3], float).reshape(-1, 3)
@@ -234,6 +250,29 @@ def read_file(path):
     if kind == "VACANCY" and not f["quick"] and rows.shape[1] < 3 or rows.shape[1] < 2:
         raise DataError("The table has too few columns.")
     return kind, f
+
+
+def read_map(kind, text):
+    """The grid of a 3D file of TRIM: depth in the first column, then the cells across the beam"""
+    _, what, unit, name = MAPS[kind]
+    if not re.search(unit, text):
+        raise DataError(f"The unit of this {name} file is not the one SRIM writes. Save it again from the 3D plot of TRIM.")
+    m = re.search(r"spaced at intervals of\s*>*\s*([\d.,]+)\s*(nm|A|Ang|um|µm)\b", text)
+    beam = _search(r"Beam enters the target at column\s*#\s*(\d+)", text)
+    rows = table(text)
+    if m is None or beam is None or rows is None or rows.shape[1] < 3:
+        raise DataError(f"This {name} file has no grid of values. Was it saved before the 3D plot was finished?")
+    spacing = _f(m[1]) * {"nm": 10, "A": 1, "Ang": 1, "um": 1e4, "µm": 1e4}[m[2]]
+    d = rows[:, 0]
+    step = (d[-1] - d[0]) / (len(d) - 1)
+    if step <= 0 or np.abs(np.diff(d) - step).max() > 0.05 * step:
+        raise DataError("The depths in the table do not rise evenly.")
+    start = d[0] - step
+    start = 0.0 if abs(start) < 0.05 * step else start
+    z = rows[:, 1:]
+    y = (np.arange(1, z.shape[1] + 1) - beam) * spacing                 # across the beam, 0 where it enters
+    edges = np.concatenate([[start], d])                                # the depth of a row is the lower border of its cell
+    return {"map3d": {"z": z, "x": (edges[1:] + edges[:-1]) / 2, "edges": edges, "y": y, "spacing": spacing, "what": what, "name": name}}
 
 
 def read_input(text, path):
@@ -344,7 +383,7 @@ def _fits(run, f):
     """Does this file belong to the calculation?"""
     if f.get("ion") and run["ion"] and f["ion"] != run["ion"] or not _same(f.get("energy"), run["energy"], 0.001):
         return False
-    if "quick" in f and f["quick"] is not None and f["quick"] != run["quick"] and "xyz" not in f:
+    if "quick" in f and f["quick"] is not None and run["quick"] is not None and f["quick"] != run["quick"] and "xyz" not in f:
         return False
     if "xyz" not in f and f.get("title") and run["title"] and f["title"][:36].strip() != run["title"][:36].strip():
         return False
@@ -357,20 +396,14 @@ def _fits(run, f):
     return not (f.get("depth") and run.get("edges") is not None and not _same(f["depth"], run["edges"][-1], 0.002))
 
 
-def load(paths, siblings=True):
-    """Runs and stopping tables of these files: (runs, stopping, failed, not used).
+def load(paths):
+    """Runs and stopping tables of exactly these files, nothing else: (runs, stopping, failed).
 
-    siblings: also read the other SRIM files in the folder of a file, because one calculation is spread over many files.
+    The files of one calculation (RANGE.txt, VACANCY.txt, ...) that are given together become one run.
     failed: ["name: reason", ...]
     """
     wanted = list(dict.fromkeys(Path(p).resolve() for p in paths))
     everything = list(wanted)
-    if siblings:
-        for d in dict.fromkeys(p.parent for p in wanted if p.parent.is_dir()):
-            everything += [p for p in sorted(d.iterdir()) if p.is_file() and p.suffix.lower() in (".txt", ".in") and p not in everything]
-            for more in (d / "TRIM.IN", d.parent / "TRIM.IN"):       # SRIM keeps it beside its folder "SRIM Outputs"
-                if more.is_file() and more.resolve() not in everything:
-                    everything.append(more.resolve())
     groups, stopping, loose, failed = [], [], [], []
     for p in everything:
         try:
@@ -394,10 +427,13 @@ def load(paths, siblings=True):
             fit.sort(key=lambda g: g["stem"] != stem)                # VACANCY_S1 goes with RANGE_S1
             if fit and (fit[0]["stem"] == stem or not any(kind == k and s == fit[0]["stem"] for k, s in _names(everything, p.parent))):
                 fit[0]["files"][kind] = f
+                if fit[0]["quick"] is None:                  # begun with a 3D file, which does not say
+                    fit[0]["quick"] = f.get("quick")
             else:
                 groups.append({"folder": p.parent, "stem": stem, "files": {kind: f}, **{k: f[k] for k in ("ion", "energy", "quick", "title", "layers", "edges")}})
         else:
             loose.append((kind, f))
+    loose.sort(key=lambda kf: "map3d" not in kf[1])    # 3D files first: alone, they make the calculation that TDATA.txt then joins
     for kind, f in loose:                   # files without a depth table: to every calculation they fit
         near = [g for g in groups if g["folder"] in (f["path"].parent, f["path"].parent / "SRIM Outputs")
                 or kind == "TRIMIN" and g["folder"].parent == f["path"].parent]
@@ -406,6 +442,14 @@ def load(paths, siblings=True):
         for g in [g for g in hit if g["stem"] == stem] or hit:        # TDATA_S1 goes with VACANCY_S1
             if kind not in g["files"] or g["stem"] == stem:
                 g["files"][kind] = f
+        if not hit and "map3d" in f:                     # only 3D files of this calculation: they make it
+            g = next((g for g in groups if g["folder"] == f["path"].parent and g.get("maps_only") and _fits(g, f)), None)
+            if g is None:
+                g = {"folder": f["path"].parent, "stem": "", "files": {}, "maps_only": True, "edges": f["map3d"]["edges"],
+                     **{k: f[k] for k in ("ion", "energy", "quick", "title", "layers")}}
+                groups.append(g)
+            g["files"][kind] = f
+            continue
         if not hit and f["wanted"] and kind != "NOVAC":
             failed.append(f"{f['path'].name}: " + ("this file has no depth profile. Open it together with VACANCY.txt, RANGE.txt or the other files of the same calculation."
                                                    if not near else "this file belongs to another calculation than the ones beside it."))
@@ -433,7 +477,7 @@ def build(g):
     tables = [f for f in fs.values() if "table" in f]
     r = Run(g["folder"], g["title"], g["ion"], g["energy"], quick=g["quick"], edges=g["edges"], files={k: f["path"] for k, f in fs.items()})
     r.t = {k: f["table"] for k, f in fs.items() if "table" in f}
-    counts = [f["ions"] for f in tables if f["ions"]]
+    counts = [f["ions"] for f in [*tables, *(f for f in fs.values() if "map3d" in f)] if f["ions"]]
     r.ions = max(counts, default=0)
     if counts and min(counts) < 0.98 * max(counts):
         r.warnings.append(f"The files were saved at different moments of the calculation ({min(counts):.0f} to {max(counts):.0f} ions). Save them again at the end.")
@@ -464,10 +508,11 @@ def build(g):
         set_displacement(r)
     if "RANGE_3D" in fs:
         r.positions = fs["RANGE_3D"]["xyz"]
+    r.maps = {k: f["map3d"] for k, f in fs.items() if "map3d" in f}
     if "COLLISON" in fs:
         r.recoils = {"path": fs["COLLISON"]["path"]}                 # read when it is needed: these files can be huge
     if "TDATA" not in fs and "TRIMIN" not in fs:
-        r.warnings.append("TDATA.txt is missing. It holds the displacement energies for the NRT-dpa. Add it to the folder and open the calculation again, or type Ed in the table of layers.")
+        r.warnings.append("TDATA.txt is missing. It holds the displacement energies for the NRT-dpa. Open it too, or type Ed in the table of layers.")
     if 0 < r.ions < 2000:
         r.warnings.append(f"Only {r.ions:.0f} ions were calculated, so the curves are noisy. 10,000 ions or more give smooth profiles.")
     written = re.search(r"\((\d[\d.]*)\)", r.title)

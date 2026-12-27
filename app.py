@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMenu, QMenuBar, QMessageBox, QProgressDialog, QPushButton, QSpinBox, QSplitter, QTableWidget,
     QTableWidgetItem, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
 
-from ii_about import APP, COPYRIGHT, EMAIL, HERE, ICON, MANUAL, SOURCE, VERSION, WEBSITE
+from ii_about import APP, COPYRIGHT, EMAIL, HERE, ICON, MANUAL, SOURCE, VERSION, WEBSITE, WINDOWS
 
 START = None
 if __name__ == "__main__" and "--selftest" not in sys.argv:               # visible while the imports below are loading
@@ -44,9 +44,10 @@ from ii_core import DataError
 
 AMBER, REDTXT, GREEN = QColor("#8A5A00"), QColor("#B3261E"), QColor("#1E6B3C")
 TABS = (("both", "Overview"), ("ions", "Ions"), ("vac", "Vacancies"), ("dpa", "NRT-dpa"), ("loss", "Energy loss"), ("lateral", "Lateral"), ("recoils", "Recoils"),
-        ("stop", "Stopping"))
+        ("3d", "3D"), ("stop", "Stopping"))
 WHAT = {"RANGE": "ions", "VACANCY": "vacancies", "IONIZ": "ionization", "E2RECOIL": "energy to recoils", "PHONON": "phonons", "NOVAC": "replacements", "LATERAL": "lateral spread",
-        "RANGE_3D": "ion positions", "COLLISON": "collisions", "TDATA": "calculation data", "TRIMIN": "TRIM input"}
+        "RANGE_3D": "ion positions", "COLLISON": "collisions", "TDATA": "calculation data", "TRIMIN": "TRIM input",
+        **{k: f"3D {what}" for k, (_, what, *_) in core.MAPS.items()}}
 
 
 class Entry:
@@ -177,7 +178,7 @@ class ExportDialog(QDialog):
                                    ("results", "Results: runs, layers and method, Excel (.xlsx)", True, bool(rows)),
                                    ("both", "Ions and damage in one figure, for every run", True, None), ("ions", "Ion distribution", True, None), ("vac", "Vacancies", True, None),
                                    ("dpa", "NRT-dpa", True, None), ("loss", "Electronic and nuclear energy loss", True, None), ("lateral", "Lateral spread", False, None),
-                                   ("recoils", "Recoils", False, None), ("stop", "Stopping power and range", True, None)):
+                                   ("recoils", "Recoils", False, None), ("3d", "3D ion distribution", False, None), ("stop", "Stopping power and range", True, None)):
             can = bool(self.views[key]) if can is None else can
             c = QCheckBox(text)
             c.setChecked(on and can)
@@ -459,7 +460,7 @@ class Main(Base):
         lv.setContentsMargins(10, 10, 6, 10)
         row = QHBoxLayout()
         b_open = QPushButton("Open files…")
-        b_open.setToolTip("Choose one file of a calculation, for example VACANCY.txt.\nThe other SRIM files in the same folder are read with it.")
+        b_open.setToolTip("Choose the files of a calculation, for example RANGE.txt and VACANCY.txt.\nOnly the files you choose are read. Files you add later join their calculation.")
         b_open.clicked.connect(self.open_dialog)
         self.b_remove = QPushButton("Remove")
         self.b_remove.setToolTip("Take the selected rows off the list. The files themselves are not touched.")
@@ -471,6 +472,7 @@ class Main(Base):
         self.b_origin.setToolTip("Draw the visible plot in Origin, with its data in a workbook.\nNeeds Origin 2021 or later on this computer.")
         self.b_origin.clicked.connect(self.open_in_origin)
         self.b_origin.setEnabled(False)
+        self.b_origin.setVisible(WINDOWS)              # Origin exists only on Windows
         row.addWidget(b_open)
         row.addWidget(self.b_remove)
         row.addStretch(1)
@@ -501,7 +503,32 @@ class Main(Base):
         self.files.customContextMenuRequested.connect(self.row_menu)
         self.files.itemChanged.connect(self.cell_edited)
         self.files.itemSelectionChanged.connect(self.selection_changed)
-        lv.addWidget(self.files, 1)
+        lv.addWidget(self.files, 3)
+
+        # every file that was opened, and nothing else: only these are read
+        self.imported_label = QLabel("Imported files")
+        self.imported_label.setStyleSheet("font-weight: 600; padding-top: 4px")
+        lv.addWidget(self.imported_label)
+        self.imported = QTableWidget(0, 3)
+        self.imported.setWordWrap(False)
+        self.imported.setHorizontalHeaderLabels(["File", "Holds", "Calculation"])
+        self.imported.verticalHeader().hide()
+        self.imported.verticalHeader().setDefaultSectionSize(24)
+        self.imported.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.imported.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.imported.setAlternatingRowColors(True)
+        self.imported.setTextElideMode(Qt.ElideMiddle)
+        ih = self.imported.horizontalHeader()
+        ih.setSectionResizeMode(0, QHeaderView.Interactive)
+        self.imported.setColumnWidth(0, 170)
+        ih.setSectionResizeMode(1, QHeaderView.Interactive)
+        self.imported.setColumnWidth(1, 130)
+        ih.setStretchLastSection(True)
+        self.imported.setToolTip("The files that were opened. Only these are read.\nRight-click a file to take it out of its calculation.")
+        self.imported.cellClicked.connect(self.imported_clicked)
+        self.imported.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.imported.customContextMenuRequested.connect(self.imported_menu)
+        lv.addWidget(self.imported, 2)
 
         box = QGroupBox("Fluence")
         g = QGridLayout(box)
@@ -599,12 +626,17 @@ class Main(Base):
         choice("unit", [(u, u) for u, _ in vw.LOSS_UNITS])
         choice("lateral", vw.LATERAL)
         choice("recoils", vw.RECOILS)
+        choice("q3d", (), "What the 3D plot shows. TRIM saves these files from its 3D plots; RANGE_3D.txt has the final positions of the ions.")
+        choice("lat3d", vw.LATERAL_3D, "The other lateral direction is summed up.")
+        choice("style3d", vw.STYLE_3D, "Drag the plot with the mouse to turn it.")
         self.tabs = QTabWidget()
         self.plots = {}
         for key, name in TABS:
             self.plots[key] = Plot()
             self.tabs.addTab(self.plots[key], name)
             self.plots[key].canvas.mpl_connect("resize_event", lambda *_: self.fit.start())
+            if key == "3d":                              # turned with the mouse: the labels are fitted in again
+                self.plots[key].canvas.mpl_connect("button_release_event", lambda *_: self.fit.start())
         self.fit = QTimer(self, singleShot=True, interval=150)
         self.fit.timeout.connect(self.refresh_plot)
         self.tabs.currentChanged.connect(self.tab_changed)
@@ -707,6 +739,7 @@ class Main(Base):
         m = bar.addMenu("&File")
         self.a_export = add(m, "&Export…", self.export, QKeySequence.Save, "Figures, data for Origin, PowerPoint, results")
         self.a_origin = add(m, "Open in &Origin", self.open_in_origin, "Ctrl+Shift+G", "The visible plot as a graph in Origin, with its data in a workbook")
+        self.a_origin.setVisible(WINDOWS)
         m.addSeparator()
         self.a_remove = add(m, "&Remove selected from list", self.remove, None, "The files themselves are not touched")
         self.a_clear = add(m, "Remove &all from list", self.remove_all, None, "The files themselves are not touched")
@@ -762,6 +795,7 @@ class Main(Base):
         self.a_update = add(m, "&Check for updates…", self.check_updates)
         add(m, "&Report a problem", lambda: QDesktopServices.openUrl(QUrl(f"{SOURCE}/issues")))
         self.a_origin_log = add(m, "Details of the last plot in &Origin…", self.show_origin_log, None, f"What {APP} asked Origin to do. Useful when a plot looks wrong")
+        self.a_origin_log.setVisible(WINDOWS)
         self.a_origin_log.setEnabled(False)
         add(m, "&Licenses", self.show_licenses)
         add(m, f"&About {APP}", self.about)
@@ -816,12 +850,12 @@ class Main(Base):
 
     @staticmethod
     def srim_files(folder):
-        """Text files in the folder and three levels below it"""
+        """Text files (and TRIM.IN) in the folder the user chose and three levels below it"""
         out, top = [], len(Path(folder).parts)
         for d, sub, names in os.walk(folder):
             if len(Path(d).parts) - top >= 3:
                 sub.clear()
-            out += [Path(d) / n for n in sorted(names) if n.lower().endswith(".txt")]
+            out += [Path(d) / n for n in sorted(names) if n.lower().endswith(".txt") or n.lower() == "trim.in"]
         return out
 
     def open_folder(self):
@@ -834,30 +868,50 @@ class Main(Base):
             if folder:
                 QMessageBox.information(self, APP, "This folder has no text files.")
             return
+        # Only the files picked here and those already in the list are read. A file picked later (VACANCY.txt after RANGE.txt)
+        # joins the calculation it belongs to
+        picked = list(dict.fromkeys(Path(p).resolve() for p in paths))
+        listed = [e for e in self.entries if e.run and not e.run.made_from]
+        near = [Path(f).resolve() for e in listed for f in e.run.files.values() if Path(f).resolve().parent in {p.parent for p in picked}]
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            runs, tables, failed = core.load(paths)
+            runs, tables, failed = core.load(picked + [f for f in near if f not in picked])
         finally:
             QApplication.restoreOverrideCursor()
+        grown = 0
+        for r in list(runs):
+            mine = {Path(f).resolve() for f in r.files.values()}
+            old = next((e for e in listed if {Path(f).resolve() for f in e.run.files.values()} < mine), None)
+            if old is not None:                          # more files of a calculation in the list: the same row, now complete
+                fresh = copy.deepcopy(r.layers)
+                if old.run.layers != old.original and len(old.run.layers) == len(r.layers):
+                    r.layers = copy.deepcopy(old.run.layers)           # keep what was changed by hand
+                old.original, old.run, old.label = fresh, r, r.label
+                runs.remove(r)
+                grown += 1
         have = {frozenset(e.run.files.values()) for e in self.entries if e.run and not e.run.made_from} | {e.table["path"] for e in self.entries if e.table}
         start = core.parse_fluences(self.fluence.text()) or []
         new = [Entry(run=r, fluences=start) for r in sorted(runs, key=lambda r: (r.folder, r.energy)) if frozenset(r.files.values()) not in have]
         new += [Entry(table=t) for t in tables if t["path"] not in have]
         same = len(runs) + len(tables) - len(new)
+        mine = {p.name for p in picked}
+        failed = [f for f in failed if f.split(": ")[0].split(", ")[0] in mine]        # not about the files already in the list
         self.entries = [e for e in self.entries if e.run] + [e for e in new if e.run] + [e for e in self.entries if e.table] + [e for e in new if e.table]
-        if remember and (runs or tables):
-            p = Path(paths[0]).resolve()
-            self.settings.setValue("dir", str(p.parent))
-            recent = [str(p)] + [x for x in self.recent_files() if x != str(p)]
+        if remember and (runs or tables or grown):
+            self.settings.setValue("dir", str(picked[0].parent))
+            them = [str(p) for p in picked]                    # the files picked together, opened together again
+            recent = [them] + [x for x in self.recent_files() if x != them]
             self.settings.setValue("recent_files", json.dumps(recent[:10]))
         self.rebuild(select=self.entries.index(new[0]) if new else None)
         if folder:
-            if not new and not same:
+            if not new and not same and not grown:
                 QMessageBox.information(self, APP, "No SRIM or TRIM output files were found in this folder.")
             else:
                 self.statusBar().showMessage(f"{len(new)} calculation(s) imported, {len(failed)} other file(s) skipped", 10000)
         elif failed:
             QMessageBox.warning(self, APP, f"{len(failed)} file(s) could not be used:\n\n" + "\n\n".join(failed[:12]))
+        elif grown and not new:
+            self.statusBar().showMessage(f"{', '.join(sorted(mine))} added to the calculation in the list.", 10000)
         elif same and not new:
             self.statusBar().showMessage("This calculation is already in the list.", 6000)
 
@@ -1032,8 +1086,61 @@ class Main(Base):
         if select is not None and self.entries:
             self.files.selectRow(max(0, select))
             self.follow()
+        self.fill_imported()
         self.busy = False
         self.recalculate()
+
+    def imported_files(self):
+        """[(entry, kind, path), ...] in the order of the list of calculations"""
+        out = []
+        for e in self.entries:
+            if e.table:
+                out.append((e, "STOPPING", Path(e.table["path"])))
+            elif e.run and not e.run.made_from:
+                order = list(WHAT)
+                out += [(e, k, Path(p)) for k, p in sorted(e.run.files.items(), key=lambda kp: order.index(kp[0]) if kp[0] in order else 99)]
+        return out
+
+    def fill_imported(self):
+        rows = self.imported_files()
+        self.imported.setRowCount(len(rows))
+        for i, (e, kind, p) in enumerate(rows):
+            for c, text in enumerate((p.name, "stopping table" if kind == "STOPPING" else WHAT.get(kind, kind.lower()), e.label)):
+                it = QTableWidgetItem(text)
+                it.setToolTip(str(p))
+                self.imported.setItem(i, c, it)
+        n = len(rows)
+        self.imported_label.setText(f"Imported files ({n})" if n else "Imported files")
+
+    def imported_clicked(self, row, _col):
+        rows = self.imported_files()
+        if row < len(rows) and rows[row][0] in self.entries:
+            self.files.selectRow(self.entries.index(rows[row][0]))
+
+    def imported_menu(self, pos):
+        rows = self.imported_files()
+        r = self.imported.rowAt(pos.y())
+        if not 0 <= r < len(rows):
+            return
+        e, kind, p = rows[r]
+        m = QMenu(self)
+        m.addAction(f"Remove {p.name}", lambda: self.remove_file(e, kind))
+        m.exec(self.imported.viewport().mapToGlobal(pos))
+
+    def remove_file(self, e, kind):
+        """Takes one file out of its calculation; the rest is read again from the remaining files only"""
+        if e not in self.entries:
+            return
+        rest = [p for k, p in (e.run.files.items() if e.run else []) if k != kind]
+        runs = core.load(rest)[0] if rest else []
+        if len(runs) == 1:
+            r = runs[0]
+            e.original, e.run, e.label = copy.deepcopy(r.layers), r, r.label
+            self.rebuild(select=self.entries.index(e))
+        else:                                            # nothing left, or a stopping table: the whole row goes
+            i = self.entries.index(e)
+            self.entries.remove(e)
+            self.rebuild(select=min(i, len(self.entries) - 1))
 
     def follow(self):
         """Stopping tables have a tab of their own"""
@@ -1160,6 +1267,14 @@ class Main(Base):
         elif tab == "recoils":
             self.read_recoils(rows)
             put(vw.recoil_view(rows, self.pick("recoils"), o), "Recoils", "Recoils")
+        elif tab == "3d":
+            for r in rows if every else [chosen] if chosen else []:
+                tail = f" {r.label_plain}" * (len({x.entry for x in rows}) > 1) + (f" {core.e_fluence(r.fluence)}" if r.fluence and len(r.entry.fluences) > 1 else "")
+                for key, name in vw.sources_3d(r.entry.run, r.fluence) if every else [(self.pick("q3d"), "")]:
+                    if key:
+                        got = vw.surface_view(r, key, self.pick("lat3d"), self.pick("style3d"), getattr(self, "angle_3d", None), o)
+                        what = got[0].title if got else ""
+                        put(got, f"{what}{tail}", f"{what.replace(' ', '_')}{tail}")
         else:
             for key in [k for k, _ in vw.STOP if k != ("stop" if self.pick("stop") != "stop" else "two")] if every else [self.pick("stop")]:
                 title = "Projected range" if key == "range" else "Stopping power"
@@ -1234,13 +1349,29 @@ class Main(Base):
         self.ticked[tab] = now or {names[0]}                     # one curve always stays
         QTimer.singleShot(0, self.refresh_plot)
 
+    def fill_3d(self):
+        """What the 3D tab can show for the calculation chosen in the list; the choice is kept where it can be"""
+        rows = self.rows()
+        chosen = next((r for r in rows if r.selected), rows[0] if rows else None)
+        have = vw.sources_3d(chosen.entry.run, chosen.fluence or (chosen.entry.fluences or [None])[0]) if chosen and chosen.entry.run else []
+        w = self.box["q3d"]
+        if [w.itemData(i) for i in range(w.count())] == [k for k, _ in have]:
+            return
+        keep = w.currentData()
+        w.blockSignals(True)
+        w.clear()
+        for k, text in have:
+            w.addItem(text, k)
+        w.setCurrentIndex(max(0, w.findData(keep)))
+        w.blockSignals(False)
+
     def message(self, tab):
         """Why a tab is empty"""
         if tab == "stop":
             return "Open a table that was saved with “Stopping / Range Tables” in SRIM, or drop it here."
         rows = self.rows()
         if not self.entries:
-            return "Open the output files of a TRIM calculation, or drop them here.\nOne file is enough: the others in its folder are read with it.\n\nVACANCY.txt   RANGE.txt   IONIZ.txt   PHONON.txt\nE2RECOIL.txt   NOVAC.txt   LATERAL.txt   TDATA.txt"
+            return "Open the output files of a TRIM calculation, or drop them here.\nOnly the files you choose are read: pick all that you need.\n\nVACANCY.txt   RANGE.txt   IONIZ.txt   PHONON.txt\nE2RECOIL.txt   NOVAC.txt   LATERAL.txt   TDATA.txt\nRANGE_3D.txt   COLLISON.txt"
         if not rows:
             return "Tick a calculation in the list."
         if tab == "dpa" and not any(r.fluence for r in rows):
@@ -1249,11 +1380,14 @@ class Main(Base):
             return next((n for r in rows for n in r.result.notes if n.startswith("No dpa")), "No dpa for these files.")
         if tab == "recoils":
             why = next((r.entry.run.recoils["error"] for r in rows if r.entry.run.recoils and "error" in r.entry.run.recoils), "")
-            return why or "The recoils are in COLLISON.txt. Tick “Collision Details” in the TRIM window before the calculation,\nand keep the file in the same folder as the others."
+            return why or "The recoils are in COLLISON.txt. Tick “Collision Details” in the TRIM window before the calculation,\nthen open COLLISON.txt as well."
+        if tab == "3d":
+            return ("Open the files that TRIM saves from its 3D plots: Range-3D.txt, Vacancy-3D.txt, Displace-3D.txt,\n"
+                    "Replace-3D.txt, Recoil-3D.txt, Ioniz-3D.txt or Phonon-3D.txt. RANGE_3D.txt (final positions of the ions) works too.")
         if tab == "lateral" and self.pick("lateral") == "map":
-            return "The positions are in RANGE_3D.txt. Tick “Ion Ranges” in the TRIM setup before the calculation,\nand keep the file in the same folder as the others."
+            return "The positions are in RANGE_3D.txt. Tick “Ion Ranges” in the TRIM setup before the calculation,\nthen open RANGE_3D.txt as well."
         need = {"ions": "RANGE.txt", "vac": "VACANCY.txt", "loss": "IONIZ.txt and E2RECOIL.txt", "lateral": "LATERAL.txt", "both": "RANGE.txt and VACANCY.txt"}[tab]
-        return f"This plot needs {need}."
+        return f"This plot needs {need}. Open it too: it joins the calculation in the list."
 
     def selection_changed(self):
         if self.busy:
@@ -1325,7 +1459,7 @@ class Main(Base):
                     it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 self.table.setItem(r, c, it)
 
-    SHOWN = {"both": ("at", "ions", "with"), "ions": ("at", "ions"), "vac": ("at", "vac"), "dpa": (), "loss": ("loss", "unit"), "lateral": ("lateral",), "recoils": ("recoils",), "stop": ("stop", "unit")}
+    SHOWN = {"both": ("at", "ions", "with"), "ions": ("at", "ions"), "vac": ("at", "vac"), "dpa": (), "loss": ("loss", "unit"), "lateral": ("lateral",), "recoils": ("recoils",), "3d": ("at", "q3d", "lat3d", "style3d"), "stop": ("stop", "unit")}
 
     def refresh_plot(self, *_):
         if self.busy:
@@ -1334,22 +1468,28 @@ class Main(Base):
         self.fill_fluences()
         plot.top.addWidget(self.controls)
         plot.second.addWidget(self.controls2)
-        two = tab == "both" or tab == "loss" and self.pick("loss") in ("both", "two") or tab == "stop" and self.pick("stop") == "two" and len(self.stop_rows()) == 1 or tab == "lateral" and self.pick("lateral") == "map"
+        two = tab == "both" or tab == "loss" and self.pick("loss") in ("both", "two") or tab == "stop" and self.pick("stop") == "two" and len(self.stop_rows()) == 1 or tab == "lateral" and self.pick("lateral") == "map" or tab == "3d"
+        if tab == "3d":
+            self.fill_3d()
         for k, w in self.box.items():
-            w.setVisible(k in self.SHOWN[tab] and not (k == "at" and w.count() < 2) and not (k == "unit" and tab == "stop" and self.pick("stop") == "range"))
+            w.setVisible(k in self.SHOWN[tab] and not (k == "at" and w.count() < 2) and not (k == "unit" and tab == "stop" and self.pick("stop") == "range")
+                         and not (k == "lat3d" and self.pick("q3d") != "positions") and not (k == "q3d" and w.count() < 1))
         self.show_label.setVisible(bool(self.SHOWN[tab]))
         ticked = self.fill_parts(tab)                  # also with one fluence, when the "at" box stays hidden
-        self.box["at"].setVisible(self.box["at"].count() > 1 and (tab == "both" or ticked > 1))
+        self.box["at"].setVisible(self.box["at"].count() > 1 and (tab in ("both", "3d") or ticked > 1))
         self.parts.setVisible(tab in self.ticked and self.parts_row.count() > 1)
         for w in (self.pal_label, self.pal, self.spread, self.reverse):
             w.setVisible(not two)
         self.c_a.setVisible(two)
         self.c_b.setVisible(two and tab != "lateral")
-        self.c_a.setText("Electronic" if tab in ("loss", "stop") else "Ions")
-        self.c_b.setText("Nuclear" if tab in ("loss", "stop") else "Damage")
+        self.c_a.setText("Electronic" if tab in ("loss", "stop") else "Surface" if tab == "3d" else "Ions")
+        self.c_b.setText("Nuclear" if tab in ("loss", "stop") else "Profile" if tab == "3d" else "Damage")
         st = pp.Style(**{**{k: getattr(pp.SCREEN, k) for k in ("label_pt", "tick_pt", "frame_lw", "line_lw")}, **self.colors()})
+        for ax in plot.fig.axes:                       # a 3D plot keeps the angle it was turned to
+            if ax.name == "3d":
+                self.angle_3d = (ax.elev, ax.azim)
         views = self.tab_views(tab, st)
-        self.b_axes.setEnabled(bool(views))
+        self.b_axes.setEnabled(bool(views) and tab != "3d")
 
         def draw(fig):
             _, _, view, looks = views[0]
@@ -1360,9 +1500,9 @@ class Main(Base):
             for ax in fig.axes:
                 ax.fv_home = ax.get_xlim(), ax.get_ylim()
         plot.fig.set_layout_engine("none")
-        plot.redraw(draw, "" if views else self.message(tab))
+        plot.redraw(draw, "" if views else self.message(tab), logo=not self.entries)
         self.sync_origin()
-        if self.axes_dialog is not None and self.axes_dialog.isVisible() and views:
+        if self.axes_dialog is not None and self.axes_dialog.isVisible() and views and tab != "3d":
             self.axes_dialog.sync()
 
     def open_axes(self):
@@ -1441,7 +1581,7 @@ def self_test(folder=None):
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "out"
         win = Main(QSettings(str(Path(d) / "test.ini"), QSettings.IniFormat))
-        for name in ("GUIDE.md", MANUAL, "LICENSE", "THIRD_PARTY_NOTICES.txt", ICON, "assets/start.png"):
+        for name in ("GUIDE.md", MANUAL, "LICENSE", "THIRD_PARTY_NOTICES.txt", ICON, "assets/start.png", "assets/ionimplantview_logo.png"):
             assert (HERE / name).exists(), f"{name} is missing"
         import ii_send
         if sys.platform == "win32":
@@ -1500,6 +1640,7 @@ def main():
         sys.exit(0)
     app = START.app if START else QApplication(sys.argv)
     app.setApplicationName(APP)
+    app.setDesktopFileName("ionimplantview")      # Linux: the menu entry, so the window shows the right icon
     app.setStyle("Fusion")
     app.setPalette(light_palette())
     app.setStyleSheet(QSS)
@@ -1510,6 +1651,12 @@ def main():
         win.show()
     if len(sys.argv) > 1:
         win.add_files([p for p in sys.argv[1:] if Path(p).is_file()])
+    if "--try-window" in sys.argv:          # for the build: does the window open on this system's real display?
+        def done():
+            ok = win.isVisible() and win.windowHandle() is not None and win.windowHandle().isExposed()
+            print(f"{APP} {VERSION}: window {'shown' if ok else 'NOT shown'} on {app.platformName()}", flush=True)
+            app.exit(0 if ok else 1)
+        QTimer.singleShot(3000, done)
     sys.exit(app.exec())
 
 

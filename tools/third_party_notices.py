@@ -15,7 +15,7 @@ FIXED = {   # packages whose wheels carry no license file
 }
 OTHER = """Color palettes
 --------------
-The palettes Set1, Dark2 and Paired use colors from ColorBrewer, (c) 2002 Cynthia Brewer, Mark Harrower and The Pennsylvania
+The palettes Bold1, Bold2 and Moderate2 use colors from ColorBrewer, (c) 2002 Cynthia Brewer, Mark Harrower and The Pennsylvania
 State University, licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
 The palettes Viridis, Plasma, Inferno and Magma were made by Nathaniel J. Smith, Stefan van der Walt and Eric Firing (CC0).
 """

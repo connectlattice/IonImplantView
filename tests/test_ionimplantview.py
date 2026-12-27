@@ -25,16 +25,24 @@ def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)
 
 
-def one(folder, name="VACANCY.txt"):
-    runs, _, failed = core.load([Path(folder) / name])
+def one(folder, name=None):
+    """The calculation made of all the files in this folder, picked together"""
+    runs, _, failed = core.load(sorted(p for p in Path(folder).iterdir() if p.is_file()))
     assert len(runs) == 1 and not failed, failed
     return runs[0]
 
 
 class Reading(unittest.TestCase):
-    def test_one_file_brings_the_others(self):
+    def test_only_the_files_given_are_read(self):
+        runs, _, failed = core.load([TMP / "Ne_60keV_full" / "RANGE.txt"])
+        self.assertEqual(([set(r.files) for r in runs], failed), ([{"RANGE"}], []))
+        runs, _, failed = core.load([TMP / "Ne_60keV_full" / f for f in ("RANGE.txt", "VACANCY.txt", "TDATA.txt")])
+        self.assertEqual(([set(r.files) for r in runs], failed), ([{"RANGE", "VACANCY", "TDATA"}], []))
+
+    def test_all_files_of_a_calculation(self):
         r = one(TMP / "Ne_60keV_full")
-        self.assertEqual(set(r.files), {"VACANCY", "RANGE", "IONIZ", "PHONON", "E2RECOIL", "NOVAC", "LATERAL", "TDATA", "COLLISON", "RANGE_3D"})
+        self.assertEqual(set(r.files), {"VACANCY", "RANGE", "IONIZ", "PHONON", "E2RECOIL", "NOVAC", "LATERAL", "TDATA", "COLLISON", "RANGE_3D",
+                                         "MAP_IONS", "MAP_VACANCIES", "MAP_IONIZATION"})
         self.assertEqual((r.ion, r.energy, r.quick, r.ions, r.angle, r.mass), ("Ne", 60, False, 20000, 7, 20))
         self.assertEqual([x.name for x in r.layers], ["Film A", "Buffer B", "Wafer C"])
         self.assertEqual([round(x.width) for x in r.layers], [600, 300, 3000])          # not the rounded values
@@ -220,10 +228,15 @@ class Window(unittest.TestCase):
         cls.said = []
         app.QMessageBox.warning = app.QMessageBox.information = lambda *a: cls.said.append(a[-1])
 
-    def window(self, *names, fluence="5e15"):
+    def window(self, *names, fluence="5e15", whole=True):
+        """whole: a file in the folder of a calculation stands for all its files, picked together"""
         w = self.app.Main(self.app.QSettings(tempfile.mktemp(".ini", dir=TMP), self.app.QSettings.IniFormat))
         self.said.clear()
-        w.add_files([TMP / n for n in names], remember=False)
+        paths = []
+        for n in names:
+            p = TMP / n
+            paths += sorted(x for x in p.parent.iterdir() if x.is_file()) if whole and p.parent != TMP else [p]
+        w.add_files(paths, remember=False)
         if fluence:
             w.fluence.setText(fluence)
             w.apply_fluence(True)
@@ -366,6 +379,133 @@ class Window(unittest.TestCase):
         self.assertEqual(plot.fig.dpi, 150)
         self.assertAlmostEqual(seen[-1][0], max(150, size.width()) * 72 / 100)      # not two thirds of it
         self.assertAlmostEqual(seen[-1][1], max(150, size.height()) * 72 / 100)
+
+    def test_logo_until_something_is_opened(self):
+        w = self.window(fluence="")
+        for i in range(w.tabs.count()):
+            w.tabs.setCurrentIndex(i)
+            self.q.processEvents()
+            self.assertTrue(any(ax.images for ax in w.visible_plot().fig.axes), w.tabs.tabText(i))
+        w.add_files([TMP / "Ne_60keV_full/VACANCY.txt"], remember=False)
+        self.q.processEvents()
+        self.assertFalse(any(ax.images for ax in w.visible_plot().fig.axes))
+
+    def test_reads_only_the_files_picked(self):
+        alone = Path(tempfile.mkdtemp(dir=TMP))
+        shutil.copy(TMP / "Ne_60keV_full/RANGE.txt", alone / "RANGE.txt")
+        w = self.window(fluence="")
+        w.add_files([alone / "RANGE.txt"], remember=False)
+        self.assertEqual(set(w.entries[0].run.files), {"RANGE"})            # nothing else: nothing is made up
+        w = self.window(fluence="1e16")
+        w.add_files([TMP / "Ne_60keV_full/RANGE.txt"], remember=False)        # the other files are beside it, but not picked
+        self.assertEqual(set(w.entries[0].run.files), {"RANGE"})
+        self.assertIsNone(w.entries[0].result.dpa1)
+        self.assertEqual(w.tab_views("dpa", w.saved_style()), [])
+        w.entries[0].color = "#123456"
+        w.add_files([TMP / "Ne_60keV_full/VACANCY.txt", TMP / "Ne_60keV_full/TDATA.txt"], remember=False)   # later: the same row
+        self.assertEqual((len(w.entries), set(w.entries[0].run.files), w.entries[0].color), (1, {"RANGE", "VACANCY", "TDATA"}, "#123456"))
+        self.assertIsNotNone(w.entries[0].result.dpa1)
+        self.assertIn("added to the calculation", w.statusBar().currentMessage())
+
+    def test_list_of_imported_files(self):
+        d = TMP / "Ne_60keV_full"
+        w = self.window(fluence="1e16")
+        w.add_files([d / "RANGE.txt", d / "VACANCY.txt", TMP / "Neon in Film A.txt"], remember=False)
+        names = [w.imported.item(r, 0).text() for r in range(w.imported.rowCount())]
+        self.assertEqual(names, ["RANGE.txt", "VACANCY.txt", "Neon in Film A.txt"])      # exactly the files opened
+        self.assertEqual(w.imported_label.text(), "Imported files (3)")
+        w.remove_file(w.entries[0], "VACANCY")                       # out again: no vacancies, no dpa
+        self.assertEqual((set(w.entries[0].run.files), w.entries[0].result.dpa1), ({"RANGE"}, None))
+        w.remove_file(w.entries[0], "RANGE")
+        self.assertEqual([e.table is not None for e in w.entries], [True])
+        self.assertEqual(w.imported.rowCount(), 1)
+
+    def test_3d_files_of_trim(self):
+        import ii_views as vw
+        r = one(TMP / "Ne_60keV_full")                     # the tables and the 3D files, on different grids: one calculation
+        self.assertEqual((sorted(r.maps), r.mode), (["MAP_IONIZATION", "MAP_IONS", "MAP_VACANCIES"], "Full"))
+        alone, _, failed = core.load([TMP / "Ne_60keV_full" / "Vacancy-3D.txt", TMP / "Ne_60keV_full" / "TDATA.txt"])
+        self.assertEqual((len(alone), failed, sorted(alone[0].files), alone[0].mode), (1, [], ["MAP_VACANCIES", "TDATA"], "3D plots"))
+        self.assertEqual(core.kind_of(core.read_text(TMP / "Ne_60keV_full" / "Ioniz-3D.txt")), "MAP_IONIZATION")     # not IONIZ.txt
+        m = r.maps["MAP_IONS"]
+        self.assertEqual((m["z"].shape, m["y"][24], m["spacing"]), ((50, 50), 0, 50))             # the beam enters at column 25
+        s = vw.surface_numbers(r, "MAP_IONS")
+        np.testing.assert_allclose(s["profile"], m["z"].sum(axis=1))
+        self.assertAlmostEqual(s["moments"]["range"], 900, delta=20)
+        c = vw.surface_numbers(r, "MAP_VACANCIES", 1e16)
+        np.testing.assert_allclose(c["z"], r.maps["MAP_VACANCIES"]["z"] * 1e8 * 1e16)                   # per Å and ion to cm⁻³
+        d = vw.surface_numbers(r, "MAP_VACANCIES:dpa", 1e16)
+        np.testing.assert_allclose(d["z"][0], c["z"][0] / 8.2e22)                                       # in Film A
+        self.assertEqual(c["unit"], "cm⁻³")
+        self.assertEqual([k for k, _ in vw.sources_3d(r)], ["MAP_IONS", "MAP_VACANCIES", "MAP_IONIZATION", "positions"])
+        self.assertIn("MAP_VACANCIES:dpa", [k for k, _ in vw.sources_3d(r, 1e16)])
+        bad = TMP / "bad3d"
+        bad.mkdir()
+        (bad / "Range-3D.txt").write_bytes((TMP / "Ne_60keV_full" / "Range-3D.txt").read_bytes().split(b"\r\n----------- ")[0])        # saved before the grid
+        self.assertIn("no grid", core.load([bad / "Range-3D.txt"])[2][0])
+
+    def test_3d_tab(self):
+        import ii_plots as pp
+        import ii_views as vw
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        r = one(TMP / "Ne_60keV_full")
+        s = vw.surface_numbers(r)
+        self.assertEqual(s["z"].shape, vw.CELLS_3D)
+        dx = (s["x"][1] - s["x"][0]) * 1e-8
+        self.assertAlmostEqual(s["profile"].sum() * dx, len(r.positions) / r.ions)          # the stopped share of the ions
+        self.assertGreater(s["z"].sum(), 0.98 * s["profile"].sum())
+        self.assertAlmostEqual(vw.moments(np.random.default_rng(1).normal(5, 2, 200000))["kurtosis"], 3, delta=0.05)
+
+        w = self.window("Ne_60keV_full/VACANCY.txt", fluence="1e16")
+        w.tabs.setCurrentIndex([k for k, _ in self.app.TABS].index("3d"))
+        self.q.processEvents()
+        self.assertEqual([w.box["q3d"].itemData(i) for i in range(w.box["q3d"].count())], [k for k, _ in vw.sources_3d(r, 1e16)])
+        self.assertEqual(w.visible_plot().fig.axes[0].name, "3d")
+        self.assertFalse(w.b_origin.isEnabled() or w.b_axes.isEnabled())                 # neither works on 3D plots
+        w.visible_plot().fig.axes[0].view_init(elev=10, azim=-100)                       # turned by the user
+        w.refresh_plot()
+        self.assertEqual((w.visible_plot().fig.axes[0].elev, w.visible_plot().fig.axes[0].azim), (10, -100))
+        st = w.saved_style()
+        for key in [k for k, _ in vw.sources_3d(r, 1e16)]:
+            for style in ("surface", "wire"):
+                w.box["q3d"].setCurrentIndex(w.box["q3d"].findData(key))
+                w.box["style3d"].setCurrentIndex([k for k, _ in vw.STYLE_3D].index(style))
+                (title, name, view, looks), = w.tab_views("3d", st)
+                fig = pp.figure(view, st, looks)
+                canvas = FigureCanvasAgg(fig)
+                canvas.draw()
+                a, seen = fig.axes[0], canvas.get_renderer()
+                for b in [x.get_tightbbox(seen) for x in (a.xaxis, a.yaxis, a.zaxis)] + [t.get_window_extent(seen) for t in a.texts]:
+                    self.assertTrue(b.x0 >= 0 and b.y0 >= 0 and b.x1 <= fig.bbox.width and b.y1 <= fig.bbox.height, (key, style, b))   # all inside
+        self.assertEqual(len(w.tab_views("3d", st, every=True)), len(vw.sources_3d(r, 1e16)))
+        sheets = dict(vw.origin_tables(w.rows()))
+        cols = sheets["3D Ions"]
+        self.assertEqual((cols[0][0], cols[1][0], len(cols)), ("Depth", "Depth profile", 2 + 50))
+        self.assertIn("3D Ions, from final positions"[:31], sheets)
+        w2 = self.window(fluence="")
+        w2.add_files([TMP / "Ne_60keV_full" / "RANGE.txt"], remember=False)
+        self.assertEqual(w2.tab_views("3d", st), [])
+        self.assertIn("Range-3D.txt", w2.message("3d"))
+
+    def test_palettes_as_in_the_other_programs(self):
+        import ii_colors
+        names = ["Default", "Classic", "Color4Line", "Color4Bar", "Candy", "Bold1", "Bold2", "Moderate2", "Paired Color", "Rainbow7",
+                 "System Color List", "Gray Scale", "Fire", "Viridis", "Plasma", "Inferno", "Magma", "Pumpkin Patch", "BlueOrange",
+                 "Warming", "RedPurple", "Maple"]
+        self.assertEqual(list(ii_colors.PALETTES), names)
+        self.assertLessEqual(ii_colors.GRADIENTS, set(names))
+
+    def test_origin_only_on_windows(self):
+        import ii_ui
+        w = self.window("Ne_60keV_full/VACANCY.txt")
+        win = sys.platform == "win32"
+        self.assertEqual((w.b_origin.isVisibleTo(w), w.a_origin.isVisible(), w.a_origin_log.isVisible()), (win, win, win))
+        self.assertEqual(any("Origin" in t for _, t in w.shortcuts()), win)
+        both = [{"tag_name": "v1.2", "assets": [{"name": "IonImplantView_1.2_Setup.exe"}]},
+                {"tag_name": "v1.1", "assets": [{"name": "IonImplantView_1.1_x86_64.AppImage"}]}]
+        self.assertEqual(ii_ui.newest_release(both, ".exe"), "v1.2")
+        self.assertEqual(ii_ui.newest_release(both, ".AppImage"), "v1.1")      # no Linux file in 1.2 yet
+        self.assertEqual(ii_ui.newest_release(both), "v1.2" if win else "v1.1")
 
     def test_legend_never_covers_anything(self):
         import ii_plots as pp

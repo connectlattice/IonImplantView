@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 import matplotlib
+import matplotlib.image
 matplotlib.use("QtAgg")
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
@@ -26,7 +27,7 @@ import ii_colors as fc
 import ii_export as fx
 import ii_plots as pp
 from ii_core import DataError
-from ii_about import APP, HERE, MANUAL, RELEASES, SOURCE, STRIP, VERSION
+from ii_about import APP, DOWNLOAD, HERE, LOGO, MANUAL, RELEASES, SOURCE, STRIP, VERSION, WINDOWS
 
 
 def to_number(text):
@@ -61,10 +62,10 @@ def version_key(text):
     return tuple(parts)
 
 
-def newest_release(releases):
-    """Tag of the newest release on GitHub that has a Windows program to download. None if there is none."""
+def newest_release(releases, ending=DOWNLOAD):
+    """Tag of the newest release on GitHub with a program for this system to download. None if there is none."""
     tags = [r["tag_name"] for r in releases if not r.get("draft") and version_key(r["tag_name"])
-            and any(a["name"].lower().endswith(".exe") for a in r.get("assets", []))]
+            and any(a["name"].lower().endswith(ending.lower()) for a in r.get("assets", []))]
     return max(tags, key=version_key, default=None)
 
 
@@ -428,11 +429,21 @@ class Plot(QWidget):
         self.scroll.setWidget(self.canvas)
         lay.addWidget(self.scroll, 1)
 
-    def redraw(self, draw, message="", min_height=0):
+    logo = None
+
+    def redraw(self, draw, message="", min_height=0, logo=False):
         self.fig.clear()
         self.canvas.setMinimumHeight(min_height)
+        if logo and LOGO.exists():                       # nothing opened yet: the logo above the message
+            if Plot.logo is None:
+                Plot.logo = matplotlib.image.imread(LOGO)
+            w, h = self.fig.get_size_inches()
+            side = min(1.7, 0.3 * h, 0.4 * w)
+            ax = self.fig.add_axes([0.5 - side / 2 / w, 0.56, side / w, side / h])
+            ax.imshow(Plot.logo, interpolation="lanczos")
+            ax.set_axis_off()
         if message:
-            self.fig.text(0.5, 0.5, message, ha="center", va="center", fontsize=12, color="#5B6470", wrap=True)
+            self.fig.text(0.5, 0.42 if logo else 0.5, message, ha="center", va="center", fontsize=12, color="#5B6470", wrap=True)
         else:
             draw(self.fig)
         self.bar.update()          # forget the zoom history of the previous plot
@@ -602,20 +613,24 @@ class AxesDialog(QDialog):
 class Base(QMainWindow):
     """Everything of the main window that does not depend on the kind of data"""
     def recent_files(self):
+        """[[file, file, ...], ...]: the files that were opened together, newest first"""
         try:
-            return [p for p in json.loads(self.settings.value("recent_files", "") or "[]") if isinstance(p, str)]
+            items = json.loads(self.settings.value("recent_files", "") or "[]")
         except ValueError:
             return []
+        items = [[x] if isinstance(x, str) else x for x in items if isinstance(x, (str, list))]
+        return [x for x in items if x and all(isinstance(p, str) for p in x)]
 
     def fill_recent(self):
         self.m_recent.clear()
         files = self.recent_files()
-        for i, p in enumerate(files, 1):
-            a = self.m_recent.addAction(f"&{i % 10}  {Path(p).name}")
-            a.setStatusTip(p)
-            a.setToolTip(p)
-            a.setEnabled(Path(p).exists())
-            a.triggered.connect(lambda *_, p=p: self.add_files([p]))
+        for i, them in enumerate(files, 1):
+            more = f"  and {len(them) - 1} more" if len(them) > 1 else ""
+            a = self.m_recent.addAction(f"&{i % 10}  {Path(them[0]).name}{more}")
+            a.setStatusTip("; ".join(them))
+            a.setToolTip("\n".join(them))
+            a.setEnabled(all(Path(p).exists() for p in them))
+            a.triggered.connect(lambda *_, them=them: self.add_files(them))
         if files:
             self.m_recent.addSeparator()
             self.m_recent.addAction("Clear this list").triggered.connect(lambda *_: self.settings.remove("recent_files"))
@@ -660,7 +675,7 @@ class Base(QMainWindow):
         out = []
         for m in self.menus.actions():
             for a in m.menu().actions():
-                if not a.shortcut().isEmpty():
+                if not a.shortcut().isEmpty() and a.isVisible():
                     out.append((a.shortcut().toString(QKeySequence.NativeText), a.text().replace("&", "").rstrip("…")))
         return out + [("Delete", "Remove selected from list (when the list is active)"), ("Ctrl+C", "Copy selected cells of a table")]
 
@@ -707,8 +722,8 @@ class Base(QMainWindow):
                             "again, or look at the releases page yourself.", "Open releases page", page)
             return
         if tag and version_key(tag) > version_key(VERSION):
-            self.update_box(f"{APP} {tag.lstrip('v')} is available.", f"You have version {VERSION}. Download the new Setup file, "
-                            f"close {APP} and run it. Your settings are kept.", "Open download page", f"{page}/tag/{tag}")
+            self.update_box(f"{APP} {tag.lstrip('v')} is available.", f"You have version {VERSION}. " + (f"Download the new Setup file, close {APP} and run it." if WINDOWS else
+                            "Download the new AppImage or .tar.gz and use it in place of this one.") + " Your settings are kept.", "Open download page", f"{page}/tag/{tag}")
         else:
             self.update_box(f"{APP} is up to date.", f"You have version {VERSION}.")
 
@@ -824,7 +839,7 @@ class Base(QMainWindow):
 
     def open_in_origin(self):
         """Starts a helper that draws the visible plot in Origin. IonImplantView can be used in the meantime"""
-        if self.origin is not None or not self.b_origin.isEnabled():
+        if self.origin is not None or not self.b_origin.isEnabled() or not WINDOWS:
             return
         job = Path(tempfile.mkdtemp(prefix="IonImplantView_Origin_")) / "plot.json"
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -887,7 +902,7 @@ class Base(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def sync_origin(self):
-        self.b_origin.setEnabled(self.origin is None and any(ax.lines for ax in self.visible_plot().fig.axes))
+        self.b_origin.setEnabled(self.origin is None and any(ax.lines for ax in self.visible_plot().fig.axes if ax.name != "3d"))
         self.a_origin.setEnabled(self.b_origin.isEnabled())
 
     def saved_style(self):

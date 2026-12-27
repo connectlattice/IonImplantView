@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=IonImplantView
+GenericName=Ion implantation analysis
+Comment=Ion distribution, vacancies and NRT-dpa from SRIM calculations
+Exec=IonImplantView %F
+Icon=ionimplantview
+Terminal=false
+Categories=Science;Physics;Education;
+Keywords=SRIM;TRIM;ion implantation;dpa;vacancies;
+StartupWMClass=IonImplantView

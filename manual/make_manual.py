@@ -38,7 +38,7 @@ def new(*names, fluence="5e15; 1e16; 2e16"):
         old()
         w.strip.set_text(w.windowTitle().replace(str(D), r"C:\Data").replace("/", "\\"))
     w.show_title = title
-    w.add_files([D / n for n in names], remember=False)
+    w.add_files([f for n in names for f in sorted((D / n).parent.iterdir()) if f.is_file()], remember=False)     # every file of the calculation, picked together
     if names and fluence:
         w.fluence.setText(fluence)
         w.apply_fluence(True)
@@ -70,6 +70,10 @@ w.tabs.setCurrentIndex(4)
 shot("loss", w.tabs)
 w.tabs.setCurrentIndex(6)
 shot("recoils", w.tabs)
+w.tabs.setCurrentIndex([k for k, _ in A.TABS].index("3d"))
+w.box["q3d"].setCurrentIndex(w.box["q3d"].findData("MAP_IONS"))
+w.refresh_plot()
+shot("map3d", w.tabs)
 w.tabs.setCurrentIndex(3)
 d = A.ExportDialog(w)
 d.folder.setText(r"C:\Data\Ne_60keV_full\Results")

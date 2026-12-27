@@ -310,6 +310,7 @@ class View:
     title: str = ""
     zero: bool = True                                        # the y axis starts at 0
     square: bool = False
+    surface: dict | None = None                              # a 3D plot: x, y, z cells, style, angle, colors, note
 
 
 def is_log(st, name):
@@ -345,7 +346,7 @@ def _powers(v):
 
 
 def _mathy(unit):
-    return unit.replace("cm⁻³", "cm$^{-3}$").replace("nm⁻¹", "nm$^{-1}$").replace("ion⁻¹", "ion$^{-1}$").replace("−", "-")
+    return unit.replace("cm³", "cm$^3$").replace("cm²", "cm$^2$").replace("Å⁻¹", "Å$^{-1}$").replace("cm⁻³", "cm$^{-3}$").replace("nm⁻¹", "nm$^{-1}$").replace("ion⁻¹", "ion$^{-1}$").replace("−", "-")
 
 
 def _side(ax, view, st, colors, single, right=False):
@@ -382,6 +383,8 @@ def _side(ax, view, st, colors, single, right=False):
 
 def draw(ax, view, st: Style, looks=None):
     """One plot. looks: [(color, line style), ...] of the curves"""
+    if view.surface is not None:
+        return _surface(ax, view, st)
     looks = looks or curve_colors(PALETTES["Default"], len(view.curves))
     looks = [(c.color or a, c.ls if c.ls != "-" else b) for c, (a, b) in zip(view.curves, looks)]
     two = view.right is not None and view.right.curves
@@ -405,6 +408,94 @@ def draw(ax, view, st: Style, looks=None):
         ax.set_aspect("equal", adjustable="datalim")
     if st.layers and len(view.layers) > 1:
         _layers(ax, view.layers, st)
+
+
+def _surface(ax, view, st: Style):
+    """3D ion distribution over depth and one lateral direction, with the depth profile along the beam (scaled), as in TRIM"""
+    from matplotlib.colors import LinearSegmentedColormap
+    s = view.surface
+    fig = ax.figure
+    box = ax.get_position().bounds
+    ax.remove()
+    ax = fig.add_axes(box, projection="3d", computed_zorder=False)
+    x, y = np.meshgrid(np.asarray(s["x"], float), np.asarray(s["y"], float), indexing="ij")
+    z = np.asarray(s["z"], float)
+    k, power = _powers(z[np.isfinite(z)])
+    z = z * k
+    if s["style"] == "wire":
+        ax.plot_wireframe(x, y, z, color=INK, lw=max(0.3, st.line_lw * 0.22), rcount=z.shape[0], ccount=z.shape[1])
+    else:
+        cmap = LinearSegmentedColormap.from_list("ions", ["#F2F4F7", s["color"], "#0B1F3A"])
+        ax.plot_surface(x, y, z, cmap=cmap, rcount=z.shape[0], ccount=z.shape[1], lw=0.15, edgecolor=(0, 0, 0, 0.18), antialiased=True)
+    prof = np.asarray(view.curves[0].y, float)
+    if prof.max() > 0 and z.max() > 0:                   # the depth profile in the plane of the beam, scaled to the highest cell
+        ax.plot(s["x"], np.zeros_like(prof), prof / prof.max() * z.max(), color=s["line"], lw=st.line_lw, zorder=10)
+    ax.plot([s["x"][0], s["x"][-1]], [0, 0], [0, 0], color=s["line"], lw=st.line_lw * 0.8, zorder=10)        # the beam
+    big = min(st.label_pt, max(10.0, st.label_pt * 0.58))          # the axes are slanted: smaller letters than in 2D
+    small = min(st.tick_pt, max(8.5, st.tick_pt * 0.72))
+    unit = _mathy(f"{power}{view.yunit}".strip())
+    ax.set_xlabel(_mathy(view.xlabel) + f" ({view.xunit})", fontsize=big, labelpad=small * 0.6)
+    ax.set_ylabel(f"{s['ylabel']} ({view.xunit})", fontsize=big, labelpad=small * 0.6)
+    ax.set_zlabel(f"{view.ylabel} ({unit})" if unit else view.ylabel, fontsize=big, labelpad=small * 0.9)
+    ax.tick_params(labelsize=small, pad=0)
+    for a in (ax.xaxis, ax.yaxis, ax.zaxis):
+        a.set_major_locator(MaxNLocator(4))
+        a.pane.set_facecolor("#F7F8FA")
+        a.pane.set_edgecolor("#C9CED6")
+        a._axinfo["grid"]["linewidth"] = 0.4
+    ax.set_xlim(s["x"][0], s["x"][-1])
+    ax.set_ylim(s["y"][0], s["y"][-1])
+    ax.set_zlim(0, max(z.max(), 1e-12) * 1.05)
+    ax.set_box_aspect((1.7, 1, 0.75))
+    elev, azim = s.get("angle") or (28, -58)
+    ax.view_init(elev=elev, azim=azim)
+    ax.fv_note = ax.text2D(0.0, 1.0, s["note"], transform=ax.transAxes, ha="left", va="top", fontsize=small * 0.95, color="#36404A", linespacing=1.15)
+    ax.fv_axes = {}                                      # the axis window does not work on 3D plots
+
+
+def fit_3d(ax, pad=4):
+    """As large as the figure allows, with every label inside it and the drawing in the middle. pad in points.
+
+    A 3D plot places its labels only when it is drawn, so every size is tried by drawing the empty axes at a low resolution
+    (sizes are in points, so the result is the same at any resolution).
+    """
+    fig = ax.figure
+    canvas, dpi = fig.canvas, fig.dpi
+    hidden = [a for a in (*ax.collections, *ax.lines) if a.get_visible()]
+    for a in hidden:
+        a.set_visible(False)
+    fig.set_dpi(72)
+    agg = FigureCanvasAgg(fig)
+    W, H, p = fig.bbox.width, fig.bbox.height, pad
+
+    def extent():
+        agg.draw()
+        seen = agg.get_renderer()
+        boxes = [a.get_tightbbox(seen) for a in (ax.xaxis, ax.yaxis, ax.zaxis)] + [t.get_window_extent(seen) for t in ax.texts]
+        boxes = [b for b in boxes if b is not None and b.width > 0]
+        return min(b.x0 for b in boxes), max(b.x1 for b in boxes), min(b.y0 for b in boxes), max(b.y1 for b in boxes)
+
+    def place(k):
+        """Axes box of size k, moved so that the drawing is in the middle. True if everything is inside"""
+        x0 = y0 = (1 - k) / 2
+        ax.set_position([x0, y0, k, k])
+        left, right, low, high = extent()
+        x0 += (W / 2 - (left + right) / 2) / W
+        y0 += (H / 2 - (low + high) / 2) / H
+        ax.set_position([x0, y0, k, k])
+        left, right, low, high = extent()
+        return left >= p and right <= W - p and low >= p and high <= H - p
+    try:
+        lo, hi = 0.3, 2.5
+        for _ in range(9):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if place(mid) else (lo, mid)
+        place(lo)
+    finally:
+        fig.set_dpi(dpi)
+        fig.set_canvas(canvas)                           # the window keeps drawing it
+        for a in hidden:
+            a.set_visible(True)
 
 
 def _layers(ax, layers, st):
@@ -471,6 +562,9 @@ def _fit_titles(axes, w, h):
 
 
 def finish(fig, st, w, h):
+    if fig.axes and fig.axes[0].name == "3d":           # a 3D plot fills the panel; it has no legend to place
+        fit_3d(fig.axes[0])
+        return
     _place(fig.axes, w, h, st)
     ax = fig.axes[0]
     box = ax.get_position()

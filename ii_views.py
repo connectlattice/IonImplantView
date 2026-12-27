@@ -15,6 +15,14 @@ LOSS_UNITS = (("keV/nm", 0.01), ("eV/nm", 10.0), ("eV/Å", 1.0), ("keV/µm", 10.
 LATERAL = (("range", "Lateral range"), ("straggle", "Lateral straggling"), ("radial", "Radial range"), ("map", "Final positions of the ions"))
 RECOILS = (("pka", "Energy spectrum"), ("number", "Share of recoils above T"), ("vac", "Share of vacancies from recoils above T"))
 STOP = (("two", "Electronic and nuclear, 2 Y axes"), ("stop", "Electronic and nuclear, 1 Y axis"), ("range", "Projected range"))
+LATERAL_3D = (("y", "Lateral Y"), ("z", "Lateral Z"))
+STYLE_3D = (("surface", "Surface"), ("wire", "Wire frame"))
+CELLS_3D = (60, 40)                    # depth and lateral cells for the final positions of RANGE_3D.txt
+# what the 3D tab can show: key, name, file it needs. "dpa" needs the fluence
+SOURCES_3D = (("MAP_IONS", "Ions", "Range-3D.txt"), ("MAP_VACANCIES", "Vacancies", "Vacancy-3D.txt"), ("MAP_VACANCIES:dpa", "dpa from vacancies", "Vacancy-3D.txt"),
+              ("MAP_DISPLACEMENTS", "Displacements", "Displace-3D.txt"), ("MAP_DISPLACEMENTS:dpa", "dpa from displacements", "Displace-3D.txt"),
+              ("MAP_REPLACEMENTS", "Replacements", "Replace-3D.txt"), ("MAP_RECOILS", "Recoils", "Recoil-3D.txt"),
+              ("MAP_IONIZATION", "Ionization", "Ioniz-3D.txt"), ("MAP_PHONONS", "Phonons", "Phonon-3D.txt"), ("positions", "Ions, from final positions", "RANGE_3D.txt"))
 
 
 def tex_fluence(v):
@@ -276,6 +284,119 @@ def lateral_view(items, key, o):
     return v, items
 
 
+def moments(x):
+    """Range, straggle, skewness and kurtosis of the depths x, as TRIM gives them (kurtosis 3 for a Gaussian)"""
+    x = np.asarray(x, float)
+    m = x.mean()
+    s = x.std()
+    return {"range": m, "straggle": s, "skewness": float(((x - m) ** 3).mean() / s ** 3) if s else 0.0,
+            "kurtosis": float(((x - m) ** 4).mean() / s ** 4) if s else 0.0}
+
+
+def sources_3d(run, fluence=None):
+    """[(key, name shown), ...] that the 3D tab can show for this run"""
+    have = set(run.maps) | ({"positions"} if run.positions is not None and len(run.positions) else set())
+    return [(k, f"{name} ({file})") for k, name, file in SOURCES_3D if k.split(":")[0] in have and (fluence or not k.endswith(":dpa"))]
+
+
+def _weighted_moments(x, w):
+    w = np.clip(np.asarray(w, float), 0, None)
+    if w.sum() <= 0:
+        return {"range": 0.0, "straggle": 0.0, "skewness": 0.0, "kurtosis": 0.0}
+    m = (x * w).sum() / w.sum()
+    s = np.sqrt(((x - m) ** 2 * w).sum() / w.sum())
+    return {"range": m, "straggle": s, "skewness": float(((x - m) ** 3 * w).sum() / w.sum() / s ** 3) if s else 0.0,
+            "kurtosis": float(((x - m) ** 4 * w).sum() / w.sum() / s ** 4) if s else 0.0}
+
+
+def density_at(run, x):
+    """Atoms/cm³ of the layer at the depths x (Å)"""
+    tops = np.cumsum([0.0] + [lay.width for lay in run.layers]) + (run.edges[0] if run.edges is not None else 0)
+    n = np.array([lay.n for lay in run.layers] or [np.nan])
+    return n[np.clip(np.searchsorted(tops, x, side="right") - 1, 0, len(n) - 1)]
+
+
+def surface_numbers(run, source="positions", fluence=None, lateral="y"):
+    """Cells of depth and position across the beam, and what they hold. Lengths in Å.
+
+    From a 3D file of TRIM, the numbers are those of the file; from RANGE_3D.txt, the final positions are counted in cells.
+    Either way the cells of one depth add up to the depth profile. With a fluence they become concentrations (or dpa).
+    Returns None if the run does not have it.
+    """
+    key, _, dpa = source.partition(":")
+    if key == "positions":
+        p = run.positions
+        if p is None or not len(p) or not run.ions:
+            return None
+        x, y = p[:, 0], p[:, 1 if lateral == "y" else 2]
+        lo, hi = min(0.0, float(x.min())), float(x.max()) * 1.02 or 1.0
+        wide = float(np.percentile(np.abs(y), 99.5)) * 1.1 or (hi - lo) / 4
+        nx, ny = CELLS_3D
+        xe, ye = np.linspace(lo, hi, nx + 1), np.linspace(-wide, wide, ny + 1)
+        per = 1 / (run.ions * (xe[1] - xe[0]) * 1e-8)                    # count to (atoms/cm³)/(atoms/cm²)
+        z, profile = np.histogram2d(x, y, [xe, ye])[0] * per, np.histogram(x, xe)[0] * per
+        xc, yc, what, cell = (xe[:-1] + xe[1:]) / 2, (ye[:-1] + ye[1:]) / 2, "ions", (xe[1] - xe[0], ye[1] - ye[0])
+        stats, count, total = moments(x), len(x), None
+    else:
+        m = run.maps.get(key)
+        if m is None:
+            return None
+        xc = np.asarray(m["x"], float)
+        z, yc, what = np.asarray(m["z"], float), np.asarray(m["y"], float), m["what"]
+        profile = z.sum(axis=1)
+        cell = (xc[1] - xc[0] if len(xc) > 1 else m["spacing"], m["spacing"])
+        stats, count = (_weighted_moments(xc, profile) if what in ("ions", "recoils") else None), None
+        total = float(profile.sum() * cell[0])               # per ion, over the whole target
+    per_ion = what in ("vacancies", "displacements", "replacements", "ionization", "phonons")       # per Å and ion
+    if dpa and fluence:
+        k = 1e8 * fluence / density_at(run, xc)
+        z, profile, unit = z * k[:, None], profile * k, ""
+    elif fluence:
+        f = fluence * (1e8 if per_ion else 1)
+        z, profile = z * f, profile * f
+        unit = "eV cm⁻³" if what in ("ionization", "phonons") else "cm⁻³"
+    else:
+        unit = "eV Å⁻¹ ion⁻¹" if what in ("ionization", "phonons") else "Å⁻¹ ion⁻¹" if per_ion else "(atoms/cm³)/(atoms/cm²)"
+    return {"x": xc, "y": yc, "z": z, "profile": profile, "cell": cell, "moments": stats, "n": count, "what": what, "unit": unit,
+            "dpa": bool(dpa and fluence), "total": total}
+
+
+def surface_view(item, source, lateral, style, angle, o):
+    """3D plot of one run, like the ones TRIM shows"""
+    r = item.result.run
+    s = surface_numbers(r, source, item.fluence, lateral)
+    if s is None:
+        return None
+    k, unit = DEPTH[o["depth"]], o["depth"]
+    what = s["what"]
+    name = ("dpa" if s["dpa"] else f"[{r.ion}]" if what == "ions" and item.fluence else f"{r.ion} ions" if what == "ions"
+            else what.capitalize())
+    v = View([Curve(f"{name}, depth profile", s["x"] * k, s["profile"], o["b_color"])], "x", "Depth", "ions", name, unit, s["unit"])
+    v.title = "3D " + ("dpa" if s["dpa"] else what)
+    lines = []
+    if s["moments"]:
+        m = s["moments"]
+        lines += [f"{'Ion range' if what == 'ions' else 'Mean depth'} = {m['range'] * k:.4g} {unit}", f"Straggle = {m['straggle'] * k:.4g} {unit}",
+                  f"Skewness = {m['skewness']:.3f}", f"Kurtosis = {m['kurtosis']:.3f}"]
+    if s["total"] is not None and what not in ("ions", "recoils"):
+        lines.append(f"{what.capitalize()} per ion = {s['total']:.4g}" + (" eV" if what in ("ionization", "phonons") else ""))
+    lines.append(f"Cells: {s['cell'][0] * k:.3g} × {s['cell'][1] * k:.3g} {unit}" + (f", {s['n']:,} ions" if s["n"] else ""))
+    v.surface = {"x": s["x"] * k, "y": s["y"] * k, "z": s["z"], "style": style, "angle": angle, "color": o["a_color"], "line": o["b_color"],
+                 "ylabel": f"Lateral {lateral.upper()}" if source == "positions" else "Lateral", "note": "\n".join(lines)}
+    return v, [item]
+
+
+def surface_table(run, source="positions", lateral="y"):
+    """The cells of a 3D plot for Origin, per ion as in the file: depth, the depth profile, then one column for every lateral cell (nm)"""
+    s = surface_numbers(run, source, None, lateral)
+    if s is None:
+        return []
+    zunit = s["unit"].replace("³", "^3").replace("²", "^2").replace("⁻¹", "^-1")
+    cols = [("Depth", "nm", "middle of the cell", s["x"] / 10), ("Depth profile", zunit, "sum across the beam", s["profile"])]
+    cols += [(f"Lateral = {y / 10:.4g} nm", zunit, "", s["z"][:, j]) for j, y in enumerate(s["y"])]
+    return cols
+
+
 def recoil_view(items, key, o):
     items = [i for i in _once(items) if i.result.run.recoils and "E" in i.result.run.recoils]
     if not items:
@@ -434,6 +555,9 @@ def origin_tables(items, stops=()):
             for x in v.curves:
                 cc += [("Recoil energy", "eV", x.label, x.x), ("Recoils per ion", "", x.label, x.y)]
             out.append((sheet_name("Recoils" if len(runs) == 1 else f"Recoils {rows[0].label_plain}", names), cc))
+        for key, _ in sources_3d(r):                       # the cells of the 3D plots, per ion as in the files
+            name = dict((k, n) for k, n, _ in SOURCES_3D)[key]
+            out.append((sheet_name(f"3D {name}" if len(runs) == 1 else f"3D {name} {rows[0].label_plain}", names), surface_table(r, key)))
     for i in stops:
         q = i.entry.table["rows"]
         out.append((sheet_name(f"Stopping {i.label_plain}", names), [("Ion energy", "keV", "", q[:, 0]), ("Se, electronic", "keV/nm", "", q[:, 1] * 0.01), ("Sn, nuclear", "keV/nm", "", q[:, 2] * 0.01),
