@@ -112,8 +112,16 @@ The energy spectrum of the first recoils, and the share of recoils or vacancies 
 A quantity over depth and position across the beam, as in the 3D plots of TRIM. \ui{Show} chooses ions, vacancies, dpa from vacancies or displacements, displacements, replacements, recoils, ionization or phonons from the 3D files of TRIM, or the ions counted in cells from \code{RANGE\_3D.txt}. Drag the plot with the mouse to turn it; the export keeps the angle. The red line is the depth profile, the sum across the beam, drawn along the beam and scaled to the highest cell. For ions the box gives range, straggle, skewness and kurtosis, for the other quantities the number or energy per ion. Without a fluence the values are per ion, as in the files. With a fluence $\Phi$ the ions become $R\,\Phi$ and the others $V\cdot10^8\,\Phi$; dpa $= V\cdot10^8\,\Phi/n$, which for full cascades is about 1.5 to 3 times too high (section~\ref{dpa}).
 \shot{0.85}{map3d}{3D ion distribution.}
 
-\subsection{Settings of a plot}
-\ui{Axes\ldots} sets range, increment, minor ticks, and linear or log scale. \ui{Smooth} averages neighboring bins, never across the border of two layers, and only in the plots. A click on a color in the list of calculations changes it.
+\subsection{Graph properties}
+\ui{Smooth} averages neighboring bins, never across the border of two layers, and only in the plots. Everything else about the look of a plot is in one window, \ui{Graph properties}: the icon behind the magnifier in every tab, or Ctrl+G. Changes show at once and also apply to exported figures and to Origin. It has three tabs.
+\begin{itemize}
+  \item \ui{Lines and symbols}: \ui{Line}, \ui{Scatter} or \ui{Line + Symbol}. The table of symbols is the one of Origin: ten shapes with eleven kinds of inside, and $+$ $\times$ $*$ $-$ $|$. Size, edge thickness, line width and how many symbols are drawn can be set for all curves or for the curves of one calculation. \ui{Another symbol for every curve} helps in black-and-white prints. Every kind of plot keeps its own settings, also for the next start; \ui{Reset} brings the usual look back.
+  \item \ui{Colors}: the palette, the same list as in XView and FerroView, with \ui{Nature (NPG)} second. \ui{Spread} uses the whole palette. Plots of two quantities, such as \ui{Overview}, have one color for each. A click on a color in the list of calculations colors one curve; \ui{All colors from palette} undoes it.
+  \item \ui{Axes}: range, increment, minor ticks, and linear or log scale. An orange dot on the icon means that an axis of the plot has a fixed range. A log axis has a tick at every decade, also where the number is left out.
+\end{itemize}
+In the 3D tab only the colors can be changed.
+\shot{0.55}{graph}{The window \ui{Graph properties}.}
+\shot{0.85}{symbols}{NRT-dpa as line + symbol, with another symbol for every fluence.}
 
 \section{Several calculations}
 Ticked calculations are plotted together. The menu \ui{Calculations} has two functions to combine them.
@@ -125,7 +133,9 @@ Ticked calculations are plotted together. The menu \ui{Calculations} has two fun
 
 \section{Export and Origin}
 \shot{0.9}{export}{The Export window.}
-The standard figure is 80 $\times$ 60 mm at 600 dpi as TIFF. \code{Origin\_data.xlsx} holds all profiles over the whole depth, with names, units and comments in the first three rows. \code{Results.xlsx} holds the numbers of the table, layer by layer, and the method used. \ui{Open in Origin} needs Origin 2021 or later on the same computer, so it is there only on Windows. IonImplantView keeps no data; it only remembers the names of the last files you opened.
+The standard figure is 80 $\times$ 60 mm at 600 dpi as TIFF. \code{Origin\_data.xlsx} holds all profiles over the whole depth, with names, units and comments in the first three rows. \code{Results.xlsx} holds the numbers of the table, layer by layer, and the method used. \ui{Size of the symbols} makes all symbols smaller or larger than on the screen.
+
+\ui{Open in Origin} needs Origin 2021 or later on the same computer, so it is there only on Windows. Every graph has the same format, whatever the Export window says: frame of the axes 80 $\times$ 60 mm with Fixed Factor 1, axis names in Arial 18 pt, numbers 12 pt. Origin 2024 (10.1.0) draws a line over every text when another program starts it, an error corrected in Origin 2024b; IonImplantView therefore starts Origin as a double-click does. IonImplantView keeps no data; it only remembers the names of the last files you opened.
 
 \section{How the values are calculated}\label{calc}
 All tables of SRIM hold values for one ion. The depth in a table is the lower border of a bin, so a value belongs to the middle of its bin, $x_k = z_k - \Delta z/2$. In the equations, $\Phi$ is the fluence (ions/cm\textsuperscript{2}), $N$ the atomic density of the layer (atoms/cm\textsuperscript{3}), and the factor $10^{8}$ converts \AA\textsuperscript{$-1$} to cm\textsuperscript{$-1$}.

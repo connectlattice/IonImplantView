@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Measures whether the legend of a finished figure is free: inside the frame, on no curve and on no layer name."""
+"""Measures whether the legend of a finished figure is free: inside the frame, on no curve or symbol and on no layer name."""
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
@@ -21,7 +21,10 @@ def problems(fig):
             p = c.get_transform().transform(np.column_stack([np.asarray(v, float) for v in c.get_data()]))
             f = np.linspace(0, 1, 60)[:, None, None]
             p = (p[:-1] * (1 - f) + p[1:] * f).reshape(-1, 2)
-            w = c.get_linewidth() * fig.dpi / 72 / 2
+            w = c.get_linewidth() / 2
+            if c.get_marker() not in ("None", None, "", " "):                 # the symbols stand out on both sides of the line
+                w = max(w, (c.get_markersize() + c.get_markeredgewidth()) / 2)
+            w *= fig.dpi / 72
             if ((p[:, 0] > box.x0 - w) & (p[:, 0] < box.x1 + w) & (p[:, 1] > box.y0 - w) & (p[:, 1] < box.y1 + w)).any():
                 out.append(f"curve {c.get_label()}")
                 break

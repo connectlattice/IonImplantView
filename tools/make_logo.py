@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Draws the logo, the icon and the picture of the start screen in the colors of connectlattice.net. Needs cairosvg.
+"""Draws the logo, the icon, the picture of the start screen and the pictures of the installer in the colors of connectlattice.net. Needs cairosvg.
 
 Everything is drawn here from simple shapes. The ion tracks come from the small random walk below, not from another program.
 """
+import base64
 import io
 from pathlib import Path
 
@@ -150,6 +151,27 @@ def start():
     return svg(1280, 460, "".join(b), defs)
 
 
+# The left side of the last page of the installer, as in FerroView: for a screen at 100, 125, 150, 200 and 250 %
+SIDES = {100: (202, 386), 125: (269, 515), 150: (336, 643), 200: (430, 824), 250: (534, 1022)}
+WHO = ["PhD student at the", "Department of Materials Science", "and Engineering,", "Southern University of Science",
+       "and Technology (SUSTech),", "Shenzhen, China"]
+
+
+def side(mark):
+    """534 x 1022 points: green strip, the logo, the name and who made the program"""
+    png = io.BytesIO()
+    mark.resize((550, 550), Image.LANCZOS).save(png, "PNG")
+    font = 'font-family="Liberation Sans, Arial, Helvetica, sans-serif" text-anchor="middle"'
+    b = ['<rect width="534" height="1022" fill="#eaf4ee"/>', '<rect width="19" height="1022" fill="#1b7f45"/>',
+         f'<image x="139" y="122" width="275" height="275" href="data:image/png;base64,{base64.b64encode(png.getvalue()).decode()}"/>',
+         f'<text x="276" y="483" {font} font-size="60" font-weight="bold" fill="#1e2329" textLength="440" lengthAdjust="spacingAndGlyphs">IonImplantView</text>',
+         '<rect x="229" y="534" width="95" height="4" fill="#1b7f45"/>',
+         f'<text x="276" y="590" {font} font-size="29" fill="#4a535b">Developed by</text>',
+         f'<text x="276" y="637" {font} font-size="38" font-weight="bold" fill="#1e2329">Shahbaz Afzal</text>']
+    b += [f'<text x="276" y="{689 + 37 * i}" {font} font-size="29" fill="#4a535b">{t}</text>' for i, t in enumerate(WHO)]
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 534 1022" preserveAspectRatio="none" width="{w}" height="{h}">' + "".join(b) + "</svg>"
+
+
 def picture(text, width):
     return Image.open(io.BytesIO(cairosvg.svg2png(bytestring=text.encode(), output_width=width))).convert("RGBA")
 
@@ -164,6 +186,10 @@ def main():
     corner.paste(im := big.resize((138, 138), Image.LANCZOS), (0, 0), im)
     corner.save(ROOT / "assets/installer.bmp")
     picture(start(), 1920).convert("RGB").save(ROOT / "assets/start.png")
+    text = side(big)
+    for scale, (w, h) in SIDES.items():
+        page = cairosvg.svg2png(bytestring=text.format(w=w, h=h).encode(), output_width=w, output_height=h)
+        Image.open(io.BytesIO(page)).convert("RGB").save(ROOT / f"assets/installer_side_{scale}.bmp")
 
 
 if __name__ == "__main__":

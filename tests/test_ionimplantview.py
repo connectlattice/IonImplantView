@@ -123,6 +123,21 @@ class Building(unittest.TestCase):
         self.assertIsNotNone(found, f"{file} holds no version number")
         self.assertEqual(found[1], ii_about.VERSION)
 
+    def test_pictures_of_the_installer(self):
+        """The last page of Setup: a picture for every screen scale, in the sizes Inno Setup asks for"""
+        import re
+        from PIL import Image
+        root = Path(__file__).resolve().parent.parent
+        script = (root / "IonImplantView.iss").read_text(encoding="utf-8-sig")
+        sides = re.search(r"^WizardImageFile=(.+)$", script, re.M)[1].strip().split(",")
+        sizes = {100: (202, 386), 125: (269, 515), 150: (336, 643), 200: (430, 824), 250: (534, 1022)}
+        self.assertEqual(sides, [f"assets\\installer_side_{k}.bmp" for k in sizes])
+        for (k, size), name in zip(sizes.items(), sides):
+            with Image.open(root / name.replace("\\", "/")) as im:
+                self.assertEqual((im.format, im.size, im.mode), ("BMP", size, "RGB"), name)
+        with Image.open(root / re.search(r"^WizardSmallImageFile=(.+)$", script, re.M)[1].strip().replace("\\", "/")) as im:
+            self.assertEqual(im.size, (138, 138))
+
 
 class Calculating(unittest.TestCase):
     def test_nrt_by_hand(self):
@@ -219,7 +234,8 @@ class Calculating(unittest.TestCase):
         np.testing.assert_allclose(core.smooth(y, 5, np.r_[np.zeros(10), np.ones(10)]), y)
 
 
-class Window(unittest.TestCase):
+class WithWindow(unittest.TestCase):
+    """Opens the main window on the made-up files"""
     @classmethod
     def setUpClass(cls):
         import app
@@ -244,6 +260,8 @@ class Window(unittest.TestCase):
         self.q.processEvents()
         return w
 
+
+class Window(WithWindow):
     def test_plots_show_the_numbers(self):
         w = self.window("Ne_60keV_full/VACANCY.txt", fluence="5e15; 1e16")
         r, res = w.entries[0].run, w.entries[0].result
@@ -461,7 +479,7 @@ class Window(unittest.TestCase):
         self.q.processEvents()
         self.assertEqual([w.box["q3d"].itemData(i) for i in range(w.box["q3d"].count())], [k for k, _ in vw.sources_3d(r, 1e16)])
         self.assertEqual(w.visible_plot().fig.axes[0].name, "3d")
-        self.assertFalse(w.b_origin.isEnabled() or w.b_axes.isEnabled())                 # neither works on 3D plots
+        self.assertFalse(w.b_origin.isEnabled() or w.graph.axes.found())                 # neither works on 3D plots
         w.visible_plot().fig.axes[0].view_init(elev=10, azim=-100)                       # turned by the user
         w.refresh_plot()
         self.assertEqual((w.visible_plot().fig.axes[0].elev, w.visible_plot().fig.axes[0].azim), (10, -100))
@@ -489,7 +507,7 @@ class Window(unittest.TestCase):
 
     def test_palettes_as_in_the_other_programs(self):
         import ii_colors
-        names = ["Default", "Classic", "Color4Line", "Color4Bar", "Candy", "Bold1", "Bold2", "Moderate2", "Paired Color", "Rainbow7",
+        names = ["Default", "Nature (NPG)", "Classic", "Color4Line", "Color4Bar", "Candy", "Bold1", "Bold2", "Moderate2", "Paired Color", "Rainbow7",
                  "System Color List", "Gray Scale", "Fire", "Viridis", "Plasma", "Inferno", "Magma", "Pumpkin Patch", "BlueOrange",
                  "Warming", "RedPurple", "Maple"]
         self.assertEqual(list(ii_colors.PALETTES), names)
@@ -568,6 +586,139 @@ class Window(unittest.TestCase):
         layer = pretend_origin.APP.Pages[-1].Layers[0]
         np.testing.assert_allclose(layer.DataPlots[-1].y, w.entries[0].result.dpa1 * 1e16, rtol=1e-9)
         self.assertEqual({t.name: t.Text for t in layer.GraphObjects}["YL"], "NRT-dpa")
+
+
+class GraphProperties(WithWindow):
+    def test_lines_and_symbols(self):
+        import ii_plots as pp
+        import ii_ui
+        w = self.window("Ne_60keV_full/VACANCY.txt", "Ne_30keV_full/VACANCY.txt", fluence="1e16")
+        w.tabs.setCurrentIndex([k for k, _ in self.app.TABS].index("ions"))
+        self.q.processEvents()
+        lines = lambda: [x for x in w.visible_plot().fig.axes[0].get_lines() if x.get_label() and not x.get_label().startswith("_")]
+        self.assertTrue(all(x.get_marker() in ("None", None) for x in lines()))              # lines, as before
+        w.open_graph()
+        g = w.graph
+        self.assertTrue(g.isVisible() and g.pages.isTabEnabled(0))
+        self.assertEqual([g.curve.itemText(i) for i in range(g.curve.count())], ["All curves", *(e.label for e in w.entries)])
+        g.type_buttons["both"].click()
+        self.assertEqual(len({x.get_marker() for x in lines()}), 1)
+        self.assertTrue(all(x.get_linestyle() == "-" and x.fv_symbol == ("o", "solid") for x in lines()))
+        g.each.click()                                                                     # another symbol for every curve
+        self.assertEqual([x.fv_symbol[0] for x in lines()], ["o", "^"])
+        g.curve.setCurrentIndex(2)                                                         # the second calculation alone
+        g.put(plot="scatter", symbol="*", fill="left", size=8)
+        second = lines()[1]
+        self.assertEqual((second.get_linestyle(), second.fv_symbol, second.get_markersize()), ("None", ("*", "left"), 8))
+        self.assertEqual(w.entries[1].mark, {"plot": "scatter", "symbol": "*", "fill": "left", "size": 8})
+        saved = ii_ui.read_marks(w.settings.value("marks"))
+        self.assertEqual((saved["ions"].plot, saved["ions"].each), ("both", True))      # kept for the next start
+        st = w.saved_style()
+        (_, _, view, looks), = w.tab_views("ions", st)
+        fig = pp.figure(view, pp.Style(small=2, **w.colors()), looks)                     # Export window: size of the symbols 200 %
+        self.assertEqual(max(x.get_markersize() for x in fig.axes[0].get_lines()), 16)
+        from legends import problems
+        self.assertEqual(problems(fig), [])
+        g.reset()                                                                          # this calculation as the others again
+        self.assertEqual(w.entries[1].mark, {})
+        g.curve.setCurrentIndex(0)
+        g.reset()
+        self.assertEqual((w.marks, ii_ui.read_marks(w.settings.value("marks"))), ({}, {}))
+        self.assertTrue(all(x.get_marker() in ("None", None) for x in lines()))
+        g.pages.setCurrentIndex(2)                                                         # the axes are a page of the same window
+        self.assertIn("x", g.axes.found())
+        for shape in (*pp.SHAPES, *pp.STROKES):                                            # every symbol of the table can be drawn
+            for fill in pp.FILLS if shape in pp.SHAPES else ("solid",):
+                self.assertIsNotNone(pp.symbol(shape, fill).get_path())
+                ii_ui.symbol_icon(shape, fill)
+        self.assertEqual(ii_ui.read_marks('{"ions": {"size": 1000}, "vac": {"plot": "both"}, "nonsense": {}}'), {"vac": pp.Mark("both")})
+        w.graph.close()
+
+    def test_colors_moved_into_the_window(self):
+        w = self.window("Ne_60keV_full/VACANCY.txt", fluence="1e16")
+        self.assertIs(w.pal.window(), w.graph)                                           # no row of colors above the plot any more
+        self.assertFalse(hasattr(w, "b_axes"))
+        w.tabs.setCurrentIndex([k for k, _ in self.app.TABS].index("both"))
+        w.open_graph()
+        self.assertTrue(w.graph.colors.isRowVisible(w.graph.single) and not w.graph.colors.isRowVisible(w.pal))
+        w.tabs.setCurrentIndex([k for k, _ in self.app.TABS].index("ions"))
+        self.q.processEvents()
+        self.assertTrue(w.graph.colors.isRowVisible(w.pal) and not w.graph.colors.isRowVisible(w.graph.single))
+        w.graph.close()
+
+    def test_small_ticks_at_every_decade(self):
+        import ii_plots as pp
+        t = pp._SmallTicks(subs=np.arange(2, 10), numticks=200).tick_values(1e-7, 1e-2)
+        self.assertTrue(all(np.isclose(t, 10.0 ** e).any() for e in range(-7, -1)))
+        self.assertTrue(np.isclose(t, 3e-5).any())
+
+
+class OriginFormat(WithWindow):
+    def send(self, job):
+        import ii_send
+        import pretend_origin
+        op = pretend_origin.load()
+        if op is None:
+            self.skipTest("originpro is not installed")
+        op.po.Attach()
+        pretend_origin.APP.version = 10.15
+        out = ii_send.send(json.loads(json.dumps(job, allow_nan=False)), op)
+        self.assertEqual((out["ok"], out["failed"]), (True, []), out["error"] + out["log"])
+        return pretend_origin.APP.Pages[-1]
+
+    def test_the_format_is_always_the_same(self):
+        """Frame of the axes 80 x 60 mm, Fixed Factor 1, names 18 pt, numbers 12 pt, whatever the Export window says"""
+        w = self.window("Ne_60keV_full/VACANCY.txt", "Neon in Film A.txt", fluence="5e15; 1e16")
+        w.settings.setValue("style/width_mm", 160)
+        w.settings.setValue("style/label_pt", 9)
+        for key in ("ions", "both", "loss", "stop"):
+            w.files.selectRow(1 if key == "stop" else 0)
+            w.tabs.setCurrentIndex([k for k, _ in self.app.TABS].index(key))
+            self.q.processEvents()
+            page = self.send(w.origin_job())
+            self.assertAlmostEqual(page.props["height"] / 600, 3.252, delta=0.001, msg=key)
+            for layer in page.Layers:
+                got = [round(layer.props[k], 3) for k in ("unit", "top", "width", "height", "fixed", "factor")]
+                self.assertEqual(got, [4, 3.725, 80, 60, 1, 1], key)                     # unit 4: mm
+                self.assertEqual(layer.props["y2.label.pt" if layer.right else "y.label.pt"], 12)
+                self.assertAlmostEqual(layer.props["tickL"], 4.2)                         # points, not ten times as long
+                for t in layer.GraphObjects:
+                    if t.name in ("XB", "YL", "YR"):
+                        self.assertEqual(t.props["fsize"], 18)
+
+    def test_symbols(self):
+        import ii_plots as pp
+        w = self.window("Ne_60keV_full/VACANCY.txt", fluence="1e16")
+        w.tabs.setCurrentIndex([k for k, _ in self.app.TABS].index("dpa"))
+        self.q.processEvents()
+        for mark, want in (({"plot": "scatter", "symbol": "*", "fill": "left", "size": 8, "edge": 1, "every": 4}, (201, 18, 11, 8, 25, 4)),
+                           ({"plot": "both", "symbol": "s", "fill": "open"}, (202, 1, 1)), ({"plot": "line"}, (200,))):
+            w.marks = {"dpa": pp.Mark(**mark)}
+            w.refresh_plot()
+            p = self.send(w.origin_job()).Layers[0].DataPlots[-1]                       # after the borders of the layers
+            got = (p.kind, p.props["symbol.kind"], p.props["kf"], p.props["symbol.size"], p.props["kh"], p.props["skip"]) if p.kind == 201 else \
+                (p.kind, p.props["symbol.kind"], p.props["kf"]) if p.kind == 202 else (p.kind,)
+            self.assertEqual(got, want)
+            if p.kind == 202:
+                self.assertGreater(p.props["skip"], 1)                                   # evenly spaced, not at every point
+
+    def test_origin_is_opened_like_a_double_click(self):
+        """Started for another program, Origin before 2024b draws a line over every text"""
+        import subprocess
+        from unittest import mock
+        import ii_send
+        exe, windows = Path("Origin64.exe"), iter([0, 0, 7, 7, 7])
+        for version, count, starts in (((10, 1, 5, 132), 0, False), ((10, 1, 0, 178), 1, False), ((10, 1, 0, 178), 0, True)):
+            notes = []
+            with mock.patch.multiple(ii_send, program=lambda: exe, file_version=lambda p: version, running=lambda p: count, main_window=lambda p: next(windows)), \
+                    mock.patch.object(subprocess, "Popen") as popen, mock.patch("time.sleep"):
+                ii_send.start(notes.append)
+            self.assertEqual(popen.called, starts, version)
+        popen.assert_called_once_with(["explorer.exe", "Origin64.exe"])
+        self.assertEqual(notes, ["starting Origin 10.1.0.178", "Origin is ready"])
+        with mock.patch.object(ii_send, "program", side_effect=FileNotFoundError("no entry")):                          # then it goes on as before
+            ii_send.start(notes.append)
+        self.assertIn("no entry", notes[-1])
 
 
 if __name__ == "__main__":
