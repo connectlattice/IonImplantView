@@ -19,8 +19,9 @@ Analyze and plot ion implantation simulated with SRIM/TRIM: ion distribution, va
 - **Layer by layer:** ions stopped, average dpa and more in a table
 - **3D plots:** ions, vacancies, dpa, displacements, replacements, recoils, ionization and phonons over depth and position across the beam, from the 3D files of TRIM (Range-3D.txt and the others) or RANGE_3D.txt; turn them with the mouse
 - **Join** a fine and a coarse calculation, **add up** several energies
+- **Graph properties** (Ctrl+G): line, scatter or line + symbol with the symbols of Origin, color palettes as in XView and FerroView, and axes, in one window
 - **Export** figures as TIFF, JPG, PNG, PDF, SVG or PowerPoint, and data for Origin
-- **Open in Origin:** the visible plot as an editable graph in Origin 2021 or later (Windows)
+- **Open in Origin:** the visible plot as an editable graph in Origin 2021 or later (Windows), always 80 × 60 mm with Arial 18 pt and 12 pt
 
 The program contains no calculated or measured data, and the plots in the manual show made-up data.
 

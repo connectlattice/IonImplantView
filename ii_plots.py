@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from math import ceil
 
-from dataclasses import dataclass, field as _field
+from dataclasses import dataclass, field as _field, replace
 from functools import lru_cache
 
 import matplotlib
@@ -14,8 +14,11 @@ from matplotlib import font_manager
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties
+from matplotlib.markers import MarkerStyle
+from matplotlib.path import Path
 from matplotlib.textpath import TextPath
 from matplotlib.ticker import AutoMinorLocator, LogLocator, MaxNLocator, MultipleLocator
+from matplotlib.transforms import Affine2D
 
 from ii_colors import PALETTES, curve_colors
 
@@ -42,6 +45,35 @@ class Axis:
     alt: bool = False          # the other scale: log instead of linear, or the other way round
 
 
+# The symbols of Origin, with their numbers there (LabTalk: set -k). STROKES have no inside
+SHAPES = {"s": 1, "o": 2, "^": 3, "v": 4, "D": 5, "<": 15, ">": 16, "h": 17, "*": 18, "p": 19}
+STROKES = {"+": 6, "x": 7, "a": 8, "_": 9, "|": 10}
+# what is inside a symbol (set -kf): filled, empty, a dot, +, ×, − or |, or one half filled
+FILLS = {"solid": 0, "open": 1, "dot": 2, "+": 4, "x": 5, "-": 6, "|": 7, "top": 8, "right": 9, "bottom": 10, "left": 11}
+
+
+@dataclass
+class Mark:
+    """How the curves of one tab are drawn: the tab Lines and symbols of the window Graph properties"""
+    plot: str = "line"         # "line", "scatter" or "both"
+    symbol: str = "o"          # one of SHAPES or STROKES
+    fill: str = "solid"        # one of FILLS
+    each: bool = False         # the next symbol for every curve
+    size: float = 4            # of the symbols, points
+    edge: float = 0            # of the symbols, points. 0 = automatic
+    every: int = 0             # 1 = a symbol at every point, 5 = at one of five points, 0 = automatic
+    width: float = 0           # of the line, points. 0 = as in the Export window
+
+    @property
+    def rim(self):
+        """Thickness of the edge in points. The automatic one grows with the symbol"""
+        return self.edge or min(1.5, 0.3 + 0.16 * self.size)
+
+
+# tab: its usual look
+MARKS = {k: Mark() for k in ("both", "ions", "vac", "dpa", "loss", "lateral", "recoils", "stop")}
+
+
 @dataclass
 class Style:
     """Defaults for exported figures."""
@@ -58,6 +90,13 @@ class Style:
     depth: str = "nm"         # unit of the depth axis
     layers: bool = True       # colors and names of the layers behind the curves
     axes: dict = _field(default_factory=dict)      # axis name: Axis
+    marks: dict = _field(default_factory=dict)     # tab: Mark, only those the user has changed
+    small: float = 1          # size of the symbols compared with the one set in Graph properties
+    frame: bool = False       # width_mm and height_mm are those of the frame of the axes, not of the whole figure (Origin)
+
+    def mark(self, kind, own=None):
+        """own: the settings of one file, {field of Mark: value}"""
+        return replace(self.marks.get(kind) or MARKS.get(kind) or Mark(), **(own or {}))
 
     @property
     def size_in(self):
@@ -65,6 +104,9 @@ class Style:
 
 
 FINE = 300                     # dpi below which small letters change their size noticeably
+# Graphs in Origin: room around the frame in mm (left, right, bottom, top). With a frame of 80 x 60 mm this is a page of 4.092 x 3.252 inch
+ROOM = 19.219, 4.718, 18.876, 3.725
+NUMBERS = 4.7           # points from the frame to the numbers in Origin: 1.13 times the length of the ticks, also when they point inwards. Measured in Origin 2024
 SCREEN = Style(label_pt=12, tick_pt=10, frame_lw=1.2, line_lw=1.6)
 
 
@@ -74,10 +116,12 @@ def _dress(ax, st: Style, xlabel, ylabel, ycolor=INK, nx=5, ny=5):
         sp.set_color(INK)
     ax.tick_params(labelsize=st.tick_pt, width=st.frame_lw * 0.75, length=max(3, st.tick_pt * 0.35),
                    direction="in", color=INK)
+    if st.frame:
+        ax.tick_params(which="both", pad=NUMBERS)
     ax.tick_params(axis="y", labelcolor=ycolor)
     ax.set_axisbelow(False)          # ticks stay visible on shaded areas
-    ax.set_xlabel(xlabel, fontsize=st.label_pt, color=INK, labelpad=2)
-    ax.set_ylabel(ylabel, fontsize=st.label_pt, color=ycolor, labelpad=2)
+    ax.set_xlabel(xlabel, fontsize=st.label_pt, color=INK, labelpad=3 if st.frame else 2)
+    ax.set_ylabel(ylabel, fontsize=st.label_pt, color=ycolor, labelpad=3 if st.frame else 2)
     ax.xaxis.set_major_locator(MaxNLocator(nx, steps=[1, 2, 5, 10], min_n_ticks=3))
     ax.yaxis.set_major_locator(MaxNLocator(ny, steps=[1, 2, 5, 10], min_n_ticks=3))
 
@@ -156,9 +200,16 @@ def _free_spot(count, w, h, mx, my, any_spot=False):
     return x[k], y[k]
 
 
+def _symbol_size(axes):
+    """Size of the largest symbol on these axes, points"""
+    return max((v.get_markersize() for ax in axes for v in ax.get_lines() if v.get_marker() not in ("None", "", " ", None)), default=0)
+
+
 def _legend(ax, handles, labels, fs, cols, spot=(0, 0)):
+    big = _symbol_size(ax.figure.axes)
     leg = ax.legend(handles, labels, loc="lower left", bbox_to_anchor=spot, fontsize=fs, ncols=cols, borderaxespad=0, borderpad=0.2, labelspacing=0.22,
-                    handlelength=1.5, handletextpad=0.5, columnspacing=0.8, framealpha=0.75, facecolor="white", edgecolor="none", fancybox=False)
+                    handlelength=1.5, handletextpad=0.5, columnspacing=0.8, markerscale=min(1, 0.9 * fs / max(big, 1)),
+                    framealpha=0.75, facecolor="white", edgecolor="none", fancybox=False)
     leg.set_in_layout(False)
     leg.set_zorder(10)
     return leg
@@ -199,7 +250,8 @@ def legend_inside(axes, w_pt, h_pt, st: Style):
     for cols in range(1, min(n, 5) + 1):                 # everything in a legend grows with the letters: one measurement is enough
         box = _legend(top_ax, handles, labels, 10, cols).get_window_extent(seen)
         real[cols] = box.width * points / 10, box.height * points / 10
-    mx, my = (5 + st.frame_lw) / w_pt, (5 + st.frame_lw) / h_pt
+    r = _symbol_size(axes) / 2                           # symbols reach out from their point
+    mx, my = (5 + st.frame_lw + r) / w_pt, (5 + st.frame_lw + r) / h_pt
     names = getattr(ax, "fv_top", 0)                     # height taken by the names of the layers
     exact = {}                                           # (letter size, columns): the size as drawn, in points
 
@@ -261,7 +313,25 @@ def _tick_chars(ax):
 
 
 def _place(axes, w_pt, h_pt, st: Style, top_pt=0.0):
-    """Margins worked out from the text size, so panels line up and nothing is cut off."""
+    """Margins worked out from the text size, so panels line up and nothing is cut off.
+
+    st.frame (Origin): the frame of the axes has the size of the style, and the figure grows around it: always the same page,
+    only long numbers or a second y axis need more. Returns the size of the figure in points"""
+    if st.frame:
+        fig = axes[0].figure
+        w, h = (v * 72 for v in st.size_in)
+        left, right, bottom, top = (v / 25.4 * 72 for v in ROOM)
+
+        def edge(ax):
+            return max(left, NUMBERS + st.tick_pt * 0.556 * _tick_chars(ax) + 3 + st.label_pt * 0.94 + 3)
+        left, right = edge(axes[0]), edge(axes[1]) if len(axes) > 1 else right
+        top += top_pt
+        pw, ph = w + left + right, h + bottom + top
+        fig.set_size_inches(pw / 72, ph / 72)
+        for a in axes:
+            a.set_position([left / pw, bottom / ph, w / pw, h / ph])
+        return pw, ph
+
     def side(ax):
         return (st.label_pt * 1.3 + st.tick_pt * (0.56 * _tick_chars(ax) + 0.5) + 6) / w_pt
     left = side(axes[0])
@@ -270,6 +340,7 @@ def _place(axes, w_pt, h_pt, st: Style, top_pt=0.0):
     top = (top_pt + st.frame_lw + 2) / h_pt
     for a in axes:
         a.set_position([left, bottom, max(0.05, 1 - left - right), max(0.05, 1 - bottom - top)])
+    return w_pt, h_pt
 
 
 def shorten(text, n):
@@ -311,6 +382,7 @@ class View:
     zero: bool = True                                        # the y axis starts at 0
     square: bool = False
     surface: dict | None = None                              # a 3D plot: x, y, z cells, style, angle, colors, note
+    kind: str = ""                                           # the tab, for its lines and symbols (MARKS)
 
 
 def is_log(st, name):
@@ -332,8 +404,18 @@ def _log(ax, which, st, values):
     most = 4 if st.label_pt > 14 else 7
     axis = ax.xaxis if which == "x" else ax.yaxis
     axis.set_major_locator(LogLocator(numticks=max(3, min(most, int(decades) + 2))))
-    axis.set_minor_locator(LogLocator(subs=np.arange(2, 10), numticks=200) if decades < 7 else LogLocator(numticks=200))
+    axis.set_minor_locator(_SmallTicks(subs=np.arange(2, 10) if decades < 7 else (1.0,), numticks=200))
     ax.tick_params(axis=which, which="minor", direction="in", width=st.frame_lw * 0.5, length=max(2, st.tick_pt * 0.2), color=INK, labelbottom=False, labelleft=False, labelright=False)
+
+
+class _SmallTicks(LogLocator):
+    """The small ticks of a log axis, and a tick at every decade where the large ticks leave one out (Origin does the same)"""
+    def tick_values(self, vmin, vmax):
+        ticks = super().tick_values(vmin, vmax)
+        lo, hi = sorted((vmin, vmax))
+        if lo > 0 and hi > 10 * lo:
+            ticks = np.unique(np.append(ticks, 10.0 ** np.arange(np.ceil(np.log10(lo)), np.floor(np.log10(hi)) + 1)))
+        return ticks
 
 
 def _powers(v):
@@ -349,22 +431,83 @@ def _mathy(unit):
     return unit.replace("cm³", "cm$^3$").replace("cm²", "cm$^2$").replace("Å⁻¹", "Å$^{-1}$").replace("cm⁻³", "cm$^{-3}$").replace("nm⁻¹", "nm$^{-1}$").replace("ion⁻¹", "ion$^{-1}$").replace("−", "-")
 
 
-def _side(ax, view, st, colors, single, right=False):
+@lru_cache(maxsize=None)
+def symbol(shape, fill="solid"):
+    """The marker of matplotlib for a symbol of Origin"""
+    if shape in STROKES:
+        return MarkerStyle((8, 2, 0) if shape == "a" else shape)
+    if FILLS[fill] < 2:
+        return MarkerStyle(shape)
+    if FILLS[fill] > 7:
+        return MarkerStyle(shape, fill)
+    edge = MarkerStyle(shape)
+    edge = edge.get_path().transformed(edge.get_transform())
+    corners = edge.to_polygons()[0]
+    a, b = corners, np.roll(corners, -1, axis=0)
+    middle = corners[:-1].mean(axis=0) if np.allclose(corners[0], corners[-1]) else corners.mean(axis=0)
+
+    def rim(angle):
+        """Where a line from the middle in this direction leaves the symbol"""
+        d, e = np.array([np.cos(angle), np.sin(angle)]), b - a
+        with np.errstate(all="ignore"):
+            det = d[0] * -e[:, 1] + d[1] * e[:, 0]
+            v = a - middle
+            t, u = (-v[:, 0] * e[:, 1] + v[:, 1] * e[:, 0]) / det, (d[0] * v[:, 1] - d[1] * v[:, 0]) / det
+        return middle + d * max(t[(u >= -1e-9) & (u <= 1 + 1e-9) & (t > 0) & np.isfinite(t)])
+    if fill == "dot":
+        inside = [Path.unit_circle().transformed(Affine2D().scale(0.02).translate(*middle))]
+    else:
+        inside = [Path([rim(np.radians(k + 180)), rim(np.radians(k))]) for k in {"+": (0, 90), "x": (45, 135), "-": (0,), "|": (90,)}[fill]]
+    path = Path.make_compound_path(edge, *inside)
+    return MarkerStyle(path, transform=Affine2D().scale(2 * np.abs(path.vertices).max()))        # matplotlib makes it 1 wide: back to its size
+
+
+def next_symbol(shape, i):
+    """The symbol of curve i, when every curve has its own and the first one has this shape"""
+    row = list(SHAPES if shape in SHAPES else STROKES)
+    return row[(row.index(shape) + i) % len(row)]
+
+
+def _curve(ax, x, y, st, kind, look, i=0, label=""):
+    """One curve as a line, as symbols, or both, as set in the window Graph properties.
+
+    look: (color, line style) and perhaps the settings of this file alone. i: number of the curve in the plot"""
+    color, ls, own = (*look, {})[:3]
+    m = st.mark(kind, own)
+    style = {"color": color, "ls": ls if m.plot != "scatter" else "", "lw": m.width * st.small or st.line_lw, "label": label}
+    shape = fill = ""
+    if m.plot != "line":
+        shape, fill = next_symbol(m.symbol, i) if m.each and "symbol" not in own else m.symbol, m.fill
+        # automatic: every point in a scatter plot; on a line only so many that they do not touch, evenly spaced along the curve
+        n = m.every if m.every > 1 else None if m.every or m.plot == "scatter" else 0.035 + 0.006 * m.size
+        if isinstance(n, float) and not np.isfinite(y).all():          # gaps (log axes) would stop the spacing along the curve
+            n = max(1, round(np.isfinite(y).sum() * n))
+        inside = color if fill == "solid" or FILLS[fill] > 7 else "white"
+        style |= {"marker": symbol(shape, fill), "ms": m.size * st.small, "mew": m.rim * st.small,
+                  "mec": color, "mfc": inside, "markerfacecoloralt": "white", "markevery": n}
+    line, = ax.plot(x, y, **style)
+    line.fv_symbol = shape, fill                          # for Origin
+    ax.fv_kinds = {**getattr(ax, "fv_kinds", {}), kind: True}
+    return line
+
+
+def _side(ax, view, st, colors, single, right=False, first=0):
     """Curves and y axis of one side"""
     log = is_log(st, view.y)
     keep = np.concatenate([np.asarray(c.y, float) for c in view.curves]) if view.curves else np.array([])
     keep = keep[np.isfinite(keep)]
     k, power = (1.0, "") if log else _powers(keep)
-    for c, (color, ls) in zip(view.curves, colors):
+    for i, (c, look) in enumerate(zip(view.curves, colors), first):
         y = np.asarray(c.y, float) * k
         y = np.where(y > 0, y, np.nan) if log else y
         x = np.asarray(c.x, float)
         if is_log(st, view.x):
             y = np.where(x > 0, y, np.nan)
-        if c.marker:
-            ax.plot(x, y, ls="", marker="o", ms=st.line_lw * (0.9 if x.size > 3000 else 1.7), mec="none", mfc=color, alpha=0.55 if x.size > 1500 else 0.8, label=c.label)
+        if c.marker:                                     # many single ions: small dots, always
+            dots, = ax.plot(x, y, ls="", marker="o", ms=st.line_lw * (0.9 if x.size > 3000 else 1.7), mec="none", mfc=look[0], alpha=0.55 if x.size > 1500 else 0.8, label=c.label)
+            dots.fv_symbol = "o", "solid"
         else:
-            ax.plot(x, y, color=color, ls=ls, lw=st.line_lw, label=c.label)
+            _curve(ax, x, y, st, view.kind, look, i, c.label)
     n = 4 if st.label_pt > 14 else 6
     unit = _mathy(f"{power}{view.yunit}".strip())
     _dress(ax, st, "" if right else _mathy(view.xlabel) + (f" ({view.xunit})" if view.xunit else ""), view.ylabel + (f" ({unit})" if unit else ""),
@@ -386,14 +529,16 @@ def draw(ax, view, st: Style, looks=None):
     if view.surface is not None:
         return _surface(ax, view, st)
     looks = looks or curve_colors(PALETTES["Default"], len(view.curves))
-    looks = [(c.color or a, c.ls if c.ls != "-" else b) for c, (a, b) in zip(view.curves, looks)]
+    looks = [(c.color or l[0], c.ls if c.ls != "-" else l[1], *l[2:3]) for c, l in zip(view.curves, looks)]
     two = view.right is not None and view.right.curves
     names = len(view.curves) == 1 and two
     k, unit = _side(ax, view, st, looks, st.a_color if names else None)
     axes = [(ax, view, k, unit)]
     if two:
         ax2 = ax.twinx()
-        k2, unit2 = _side(ax2, view.right, st, [(c.color or (st.b_color if names else a), c.ls) for c, (a, _) in zip(view.right.curves, looks)], st.b_color if names else None, True)
+        right = [(c.color or (st.b_color if names else l[0]), c.ls, *l[2:3]) for c, l in zip(view.right.curves, looks)]
+        view.right.kind = view.right.kind or view.kind
+        k2, unit2 = _side(ax2, view.right, st, right, st.b_color if names else None, True, len(view.curves))
         axes.append((ax2, view.right, k2, unit2))
     if is_log(st, view.x):
         _log(ax, "x", st, [np.asarray(c.x, float) for c in view.curves])
@@ -562,10 +707,11 @@ def _fit_titles(axes, w, h):
 
 
 def finish(fig, st, w, h):
+    """Margins, titles, names of the layers and legend. w, h: size of the figure in points (with st.frame it follows from the frame)"""
     if fig.axes and fig.axes[0].name == "3d":           # a 3D plot fills the panel; it has no legend to place
         fit_3d(fig.axes[0])
         return
-    _place(fig.axes, w, h, st)
+    w, h = _place(fig.axes, w, h, st)
     ax = fig.axes[0]
     box = ax.get_position()
     _fit_titles(fig.axes, 2 * w * min(box.x0 + box.width / 2, 1 - box.x0 - box.width / 2) - 4, 2 * h * min(box.y0 + box.height / 2, 1 - box.y0 - box.height / 2) - 4)
@@ -574,7 +720,7 @@ def finish(fig, st, w, h):
         for _ in range(4):                               # a new y range can change the margins, and then the space for the legend
             before = ax.get_position()
             legend_inside(fig.axes, before.width * w, before.height * h, st)
-            _place(fig.axes, w, h, st)
+            w, h = _place(fig.axes, w, h, st)
             if np.allclose(before.bounds, ax.get_position().bounds, atol=1e-4):
                 break
     else:

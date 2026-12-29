@@ -8,20 +8,23 @@ import re
 import shutil
 import sys
 import tempfile
+from dataclasses import asdict, replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QProcess, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter, QPalette, QPixmap
+from PySide6.QtCore import QPoint, QPointF, QProcess, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkProxyFactory, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import (
-    QApplication, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
+    QApplication, QButtonGroup, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
+    QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget,
+    QTabWidget, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
 import matplotlib
 import matplotlib.image
 matplotlib.use("QtAgg")
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
+from matplotlib.path import Path as Curve
 
 import ii_colors as fc
 import ii_export as fx
@@ -403,9 +406,153 @@ class TitleStrip(QFrame):
         self.set_text(self.text)
 
 
+def picture(draw, w, h=None):
+    """An icon that is sharp on every screen. draw: function of a QPainter that works with w x h points"""
+    icon, h = QIcon(), h or w
+    for k in (1, 2, 3):
+        pic = QPixmap(w * k, h * k)
+        pic.setDevicePixelRatio(k)
+        pic.fill(Qt.transparent)
+        p = QPainter(pic)
+        p.setRenderHint(QPainter.Antialiasing)
+        draw(p)
+        p.end()
+        icon.addPixmap(pic)
+    return icon
+
+
+def paint_symbol(p, shape, fill, size, x, y, edge=1.2):
+    """The same symbol as in the plots, with its middle at x, y"""
+    m, ink = pp.symbol(shape, fill), QColor(pp.INK)
+    p.setPen(QPen(ink, edge, Qt.SolidLine, Qt.FlatCap, Qt.MiterJoin))
+    parts = [(m.get_path(), m.get_transform(), ink if fill == "solid" or pp.FILLS[fill] > 7 else Qt.white)]
+    if m.get_alt_path() is not None:                         # the empty half
+        parts.append((m.get_alt_path(), m.get_alt_transform(), Qt.white))
+    for path, t, inside in parts:
+        out = QPainterPath()
+        for v, code in path.transformed(t).iter_segments(simplify=False):
+            q = [QPointF(x + a * size, y - b * size) for a, b in zip(v[::2], v[1::2])]
+            if code == Curve.CLOSEPOLY:
+                out.closeSubpath()
+            else:
+                {Curve.MOVETO: out.moveTo, Curve.LINETO: out.lineTo, Curve.CURVE3: out.quadTo, Curve.CURVE4: out.cubicTo}[code](*q)
+        p.setBrush(inside if shape in pp.SHAPES else Qt.NoBrush)
+        p.drawPath(out)
+
+
+def symbol_icon(shape, fill="solid", w=22):
+    return picture(lambda p: paint_symbol(p, shape, fill, w * 0.62, w / 2, w / 2), w)
+
+
+def type_icon(plot):
+    """Line, scatter, or line + symbol"""
+    def draw(p):
+        spots = [QPointF(5, 17), QPointF(15, 11), QPointF(25, 5)]
+        if plot != "scatter":
+            p.setPen(QPen(QColor(pp.INK), 1.5))
+            p.drawLine(QPointF(3, 18.2) if plot == "line" else spots[0], QPointF(27, 3.8) if plot == "line" else spots[2])
+        if plot != "line":
+            for q in spots:
+                paint_symbol(p, "o", "solid", 5.5, q.x(), q.y(), 0.5)
+    return picture(draw, 30, 22)
+
+
+def graph_icon(mark=False):
+    """A small graph with a gear, for the row of icons above the plot. mark: a dot, because an axis has a fixed range"""
+    def draw(p):
+        black = QColor("#000000")
+        p.setPen(QPen(black, 2.2, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin))
+        p.drawPolyline([QPointF(3.6, 3.2), QPointF(3.6, 20.2), QPointF(21, 20.2)])
+        spots = [QPointF(7.4, 15.4), QPointF(11, 9), QPointF(15, 11), QPointF(19.4, 4)]
+        p.setPen(QPen(black, 1.5))
+        p.drawPolyline(spots)
+        p.setPen(Qt.NoPen)
+        p.setBrush(black)
+        for q in spots:
+            p.drawEllipse(q, 2, 2)
+        x, y = 18, 17
+        p.setBrush(QColor("#F7F8FA"))
+        p.drawEllipse(QPointF(x, y), 6.6, 6.6)
+        p.save()
+        p.translate(x, y)
+        p.setBrush(black)
+        for _ in range(8):
+            p.drawRect(-1, -6, 2, 3)
+            p.rotate(45)
+        p.drawEllipse(QPointF(0, 0), 4.3, 4.3)
+        p.setBrush(QColor("#F7F8FA"))
+        p.drawEllipse(QPointF(0, 0), 1.7, 1.7)
+        p.restore()
+        if mark:
+            p.setBrush(QColor("#E07B00"))
+            p.drawEllipse(QPointF(20.5, 3.5), 3.2, 3.2)
+    return picture(draw, 24)
+
+
+def read_marks(text):
+    """{tab: pp.Mark} from the saved settings. What does not fit is left out"""
+    out = {}
+    try:
+        saved = dict(json.loads(text or "{}"))
+    except (ValueError, TypeError):
+        return out
+    for kind, d in saved.items():
+        try:
+            m = replace(pp.MARKS[kind], **d)
+            if (m.plot in ("line", "scatter", "both") and (m.symbol in pp.SHAPES or m.symbol in pp.STROKES) and m.fill in pp.FILLS
+                    and 0.5 <= m.size <= 40 and 0 <= m.edge <= 10 and 0 <= m.width <= 10 and m.every == int(m.every) >= 0):
+                out[kind] = m
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
+def save_marks(marks):
+    """The settings that differ from the usual ones, as text"""
+    return json.dumps({k: {f: v for f, v in asdict(m).items() if v != asdict(pp.MARKS[k])[f]} for k, m in marks.items()})
+
+
+class SymbolPopup(QFrame):
+    """The table of symbols as in Origin: a row for every shape, a column for what is inside"""
+    def __init__(self, parent, now, pick):
+        super().__init__(parent, Qt.Popup)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setObjectName("popup")
+        g = QGridLayout(self)
+        g.setContentsMargins(6, 6, 6, 6)
+        g.setSpacing(1)
+        self.cells = {}
+        for r, shape in enumerate((*pp.SHAPES, None)):
+            for c, (shape, fill) in enumerate([(shape, f) for f in pp.FILLS] if shape else [(x, "solid") for x in pp.STROKES]):
+                b = self.cells[shape, fill] = QToolButton()
+                b.setFixedSize(28, 28)
+                b.setIconSize(QSize(22, 22))
+                b.setIcon(symbol_icon(shape, fill))
+                b.setAccessibleName(f"{shape} {fill}")
+                b.setObjectName("chosen" if now == (shape, fill) else "cell")
+                b.clicked.connect(lambda *_, x=(shape, fill): (self.close(), pick(*x)))
+                g.addWidget(b, r, c)
+
+
 class Toolbar(NavigationToolbar2QT):
-    """Home, back, forward, move, zoom. Saving and axis settings have their own windows here."""
+    """Home, back, forward, move, zoom, and the window Graph properties"""
     toolitems = [t for t in NavigationToolbar2QT.toolitems if t[0] in ("Home", "Back", "Forward", "Pan", "Zoom")]
+    properties = Signal()
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        for a, tip in zip(self.actions(), ("Show the whole plot again", "Previous view", "Next view", "Move the plot with the mouse", "Zoom into a rectangle")):
+            a.setToolTip(tip)
+        self.graph = QAction(self)
+        self.graph.triggered.connect(self.properties)
+        self.addAction(self.graph)
+        self.show_state(False, False)
+
+    def show_state(self, plot, fixed):
+        """plot: is there one? fixed: an axis has a range that was typed by the user"""
+        self.graph.setEnabled(plot)
+        self.graph.setIcon(graph_icon(fixed))
+        self.graph.setToolTip("Graph properties: lines, symbols, colors and axes (Ctrl+G)" + ("\nAn axis of this plot has a fixed range (orange dot)." if fixed else ""))
 
 
 class Plot(QWidget):
@@ -414,7 +561,7 @@ class Plot(QWidget):
         self.fig = Figure(layout="constrained", facecolor="white", dpi=100)
         self.canvas = FigureCanvasQTAgg(self.fig)
         self.bar = Toolbar(self.canvas, self, coordinates=False)
-        self.bar.setMinimumWidth(190)
+        self.bar.setMinimumWidth(212)
         self.bar.setStyleSheet("QToolBar{border:0}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -468,14 +615,13 @@ class ResultsTable(QTableWidget):
         QApplication.clipboard().setText("\n".join(lines).replace("−", "-"))
 
 
-class AxesDialog(QDialog):
-    """Range, increment and minor ticks of the axes in the visible plot. Changes show at once."""
+class AxesPage(QWidget):
+    """Graph properties → Axes: range, increment, minor ticks and scale of the axes in the visible plot. Changes show at once."""
     NAMES = {k: v[0] for k, v in pp.AXES.items()}
 
     def __init__(self, win):
-        super().__init__(win)
+        super().__init__()
         self.win, self.shown, self.rows = win, None, {}
-        self.setWindowTitle("Axes")
         v = QVBoxLayout(self)
         info = QLabel("Empty fields are automatic; the gray number is the current value. "
                       "The settings apply to all runs and to exported figures.", wordWrap=True)
@@ -496,13 +642,12 @@ class AxesDialog(QDialog):
             b.clicked.connect(fn)
             h.addWidget(b)
         h.addStretch(1)
-        b = QPushButton("Close")
-        b.setAutoDefault(False)
-        b.clicked.connect(self.close)
-        h.addWidget(b)
         v.addLayout(h)
         v.addStretch(1)
-        self.setMinimumWidth(560)
+
+    def set_by_hand(self):
+        """Has an axis of the visible plot a range, increment or scale that the user chose?"""
+        return bool(self.win.axis.keys() & self.found().keys())
 
     def found(self):
         """{axis name: (unit, factor, low, high, step)} of the visible plot."""
@@ -610,6 +755,253 @@ class AxesDialog(QDialog):
         self.win.refresh_plot()
 
 
+class PointBox(QDoubleSpinBox):
+    """A size in points. 0 is automatic: the field then says how much that is, and the arrows go on from there"""
+    usual = 0.0
+
+    def automatic(self, points):
+        self.usual = points
+        self.setSpecialValueText(f"Automatic ({points:.3g} pt)")
+
+    def stepEnabled(self):
+        both = self.StepEnabledFlag.StepUpEnabled | self.StepEnabledFlag.StepDownEnabled
+        return both if self.usual and not self.value() else super().stepEnabled()
+
+    def stepBy(self, n):
+        if self.usual:
+            self.setValue(max(self.singleStep(), (self.value() or self.usual) + n * self.singleStep()))
+        else:
+            super().stepBy(n)
+
+
+class GraphDialog(QDialog):
+    """Graph properties: lines and symbols, colors, and axes of the visible plot. Changes show at once.
+
+    The window has: marks ({tab: pp.Mark}), marks_changed(), files_of(kind) -> rows of the file list in the plot, curve_names(files),
+    the color fields pal, spread, reverse, c_a, c_b, two_colors (which of them the plot uses) and reset_colors()."""
+    TYPES = (("line", "Line"), ("scatter", "Scatter"), ("both", "Line + Symbol"))
+    EVERY = (0, 1, 2, 3, 5, 10, 20, 50, 100)
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, self.files, self.placed, self.kind = win, [None], False, ""
+        self.setWindowTitle("Graph properties")
+        v = QVBoxLayout(self)
+        self.pages = QTabWidget()
+        v.addWidget(self.pages)
+        h = QHBoxLayout()
+        note = QLabel("The settings also apply to exported figures" + (" and to Open in Origin." if WINDOWS else "."))
+        note.setObjectName("hint")
+        b = QPushButton("Close")
+        b.setAutoDefault(False)
+        b.clicked.connect(self.close)
+        h.addWidget(note, 1)
+        h.addWidget(b)
+        v.addLayout(h)
+
+        # ---- lines and symbols
+        page = QWidget()
+        f = self.form = QFormLayout(page)
+        f.setContentsMargins(12, 12, 12, 8)
+        f.setVerticalSpacing(9)
+        f.setFieldGrowthPolicy(QFormLayout.FieldsStayAtSizeHint)
+        self.curve = QComboBox()
+        self.curve.setToolTip("Change all curves together, or only the curves of one calculation.")
+        self.curve.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.curve.setMinimumWidth(200)
+        self.curve.currentIndexChanged.connect(lambda *_: self.sync())
+        f.addRow("Curve", self.curve)
+        self.types, row, self.type_row = QButtonGroup(self), QHBoxLayout(), QWidget()
+        row.setContentsMargins(0, 0, 0, 0)
+        self.type_buttons = {}
+        for key, name in self.TYPES:
+            b = self.type_buttons[key] = QPushButton(type_icon(key), name)
+            b.setIconSize(QSize(30, 22))
+            b.setObjectName("type")
+            b.setCheckable(True)
+            b.setAutoDefault(False)
+            b.clicked.connect(lambda *_, k=key: self.put(plot=k))
+            self.types.addButton(b)
+            row.addWidget(b)
+        row.addStretch(1)
+        self.type_row.setLayout(row)
+        f.addRow("Type", self.type_row)
+        self.symbol = QPushButton("  ▾")
+        self.symbol.setIconSize(QSize(22, 22))
+        self.symbol.setToolTip("Choose a symbol from the table.")
+        self.symbol.setAutoDefault(False)
+        self.symbol.clicked.connect(self.choose_symbol)
+        self.each = QCheckBox("Another symbol for every curve")
+        self.each.setToolTip("The first curve gets this symbol, the next curves get the next ones of the table. Helps in black-and-white prints.")
+        self.each.clicked.connect(lambda on: self.put(each=on))
+        row, w = QHBoxLayout(), QWidget()
+        row.setContentsMargins(0, 0, 0, 0)
+        for x in (self.symbol, self.each):
+            row.addWidget(x)
+        row.addStretch(1)
+        w.setLayout(row)
+        self.symbol_row = w
+
+        def spin(field, lo, hi, step, tip=""):
+            w = PointBox(decimals=1 if step == 0.5 else 2, minimum=lo, maximum=hi, singleStep=step, suffix=" pt")
+            w.setKeyboardTracking(False)
+            w.setFixedWidth(170)
+            w.setToolTip(tip)
+            w.valueChanged.connect(lambda x: self.put(**{field: x}))
+            return w
+        self.size_ = spin("size", 1, 30, 0.5)
+        self.edge = spin("edge", 0, 5, 0.25, "Thickness of the line around the symbols.")
+        self.width_ = spin("width", 0, 10, 0.25, "Automatic: as wide as “Lines: frame, curves” in the Export window.")
+        self.every = QComboBox()
+        self.every.setMinimumWidth(170)
+        for n in self.EVERY:
+            self.every.addItem("Automatic" if n == 0 else "All points" if n == 1 else f"1 of {n} points", n)
+        self.every.setToolTip("How many symbols are drawn. Automatic: all points in a scatter plot. On a line only so many that they do not touch.")
+        self.every.activated.connect(lambda *_: self.put(every=self.every.currentData()))
+        for name, w in (("Line width", self.width_), ("Symbol", self.symbol_row), ("Size", self.size_), ("Edge thickness", self.edge), ("Symbols at", self.every)):
+            f.addRow(name, w)
+        b = self.b_reset = QPushButton("Reset")
+        b.setToolTip("Back to the usual look of this plot.")
+        b.setAutoDefault(False)
+        b.clicked.connect(self.reset)
+        row = QHBoxLayout()
+        row.addWidget(b)
+        row.addStretch(1)
+        f.addRow("", row)
+        self.pages.addTab(page, "Lines and symbols")
+
+        # ---- colors: the fields belong to the main window
+        page = QWidget()
+        c = self.colors = QFormLayout(page)
+        c.setContentsMargins(12, 12, 12, 8)
+        c.setVerticalSpacing(9)
+        c.addRow("Palette", win.pal)
+        c.addRow("", win.spread)
+        c.addRow("", win.reverse)
+        self.single = QWidget()
+        row = QHBoxLayout(self.single)
+        row.setContentsMargins(0, 0, 0, 0)
+        for b in (win.c_a, win.c_b):
+            b.setAutoDefault(False)
+            row.addWidget(b)
+        row.addStretch(1)
+        c.addRow("Color of", self.single)
+        info = QLabel("To color one curve yourself, click its color in the file list.", wordWrap=True)
+        info.setObjectName("hint")
+        c.addRow("", info)
+        b = QPushButton("All colors from palette")
+        b.setToolTip("Forget the colors that were chosen in the file list.")
+        b.setAutoDefault(False)
+        b.clicked.connect(win.reset_colors)
+        self.back = QWidget()
+        row = QHBoxLayout(self.back)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(b)
+        row.addStretch(1)
+        c.addRow("", self.back)
+        self.of_palette = win.pal, win.spread, win.reverse, info, self.back
+        self.pages.addTab(page, "Colors")
+        self.axes = AxesPage(win)
+        self.pages.addTab(self.axes, "Axes")
+        self.setMinimumWidth(560)
+
+    def present(self, page=0, entry=None):
+        """Beside the plot, on the file list, so that the plot stays visible"""
+        self.axes.shown = None
+        self.sync()
+        if not self.pages.isTabEnabled(page):
+            page = next(i for i in range(self.pages.count()) if self.pages.isTabEnabled(i))
+        self.pages.setCurrentIndex(page)
+        if entry is not None:
+            i = next((k for k, e in enumerate(self.files) if e is entry), 0)
+            self.curve.setCurrentIndex(i)
+        self.show()
+        if not self.placed:
+            self.placed = True
+            self.adjustSize()
+            at = self.win.tabs.mapToGlobal(QPoint(-self.width() - 14, 60))
+            self.move(max(self.win.screen().availableGeometry().x(), at.x()), at.y())
+        self.raise_()
+        self.activateWindow()
+
+    @staticmethod
+    def relist(box, items, i):
+        box.blockSignals(True)
+        if [(box.itemText(k), box.itemData(k)) for k in range(box.count())] != items:
+            box.clear()
+            for name, key in items:
+                box.addItem(name, key)
+        box.setCurrentIndex(i)
+        box.blockSignals(False)
+
+    def sync(self):
+        """Called after every redraw: shows the settings of the visible plot"""
+        win = self.win
+        self.axes.sync()
+        axes_there = bool(self.axes.found())
+        self.pages.setTabEnabled(2, axes_there)
+        self.pages.setTabText(2, "Axes (set)" if self.axes.set_by_hand() else "Axes")
+        c = self.colors
+        for w in self.of_palette:
+            c.setRowVisible(w, not win.two_colors)
+        c.setRowVisible(self.single, win.two_colors)
+        kinds = [k for ax in win.visible_plot().fig.axes for k in getattr(ax, "fv_kinds", ())]
+        self.pages.setTabEnabled(0, bool(kinds))
+        if not kinds:
+            if self.pages.currentIndex() == 0:
+                self.pages.setCurrentIndex(1)
+            return
+        kind = self.kind = kinds[0]
+        before = self.files[max(0, self.curve.currentIndex())] if self.files else None
+        files = win.files_of(kind)
+        self.files = [None, *files]
+        names = ["All curves", *win.curve_names(files)]
+        at = next((k for k, e in enumerate(self.files) if e is before), 0) if len(files) > 1 else 0
+        self.relist(self.curve, [(n, i) for i, n in enumerate(names)], at)
+        self.form.setRowVisible(self.curve, len(files) > 1)
+        e = self.files[at] or (files[0] if len(files) == 1 else None)
+        m = pp.Style(marks=win.marks).mark(kind, e.mark if e else None)
+        self.type_buttons[m.plot].setChecked(True)
+        self.now = m.symbol, m.fill if m.symbol in pp.SHAPES else "solid"
+        self.symbol.setIcon(symbol_icon(*self.now))
+        self.each.setChecked(m.each)
+        self.each.setVisible(at == 0)
+        for w, x in ((self.size_, m.size), (self.edge, m.edge), (self.width_, m.width)):
+            w.blockSignals(True)
+            w.setValue(x)
+            w.blockSignals(False)
+        self.edge.automatic(replace(m, edge=0).rim)
+        self.width_.automatic(float(to_number(str(win.settings.value("style/line_lw", ""))) or pp.Style.line_lw))
+        self.relist(self.every, [(self.every.itemText(k), self.every.itemData(k)) for k in range(self.every.count())], max(0, self.every.findData(m.every)))
+        for w in (self.symbol_row, self.size_, self.edge, self.every):              # only the fields that belong to this type
+            self.form.setRowVisible(w, m.plot != "line")
+        self.form.setRowVisible(self.width_, m.plot != "scatter")
+
+    def choose_symbol(self):
+        p = SymbolPopup(self, self.now, lambda shape, fill: self.put(symbol=shape, fill=fill))
+        p.move(self.symbol.mapToGlobal(QPoint(0, self.symbol.height() + 2)))
+        p.show()
+
+    def put(self, **new):
+        """These settings for all curves of this plot, or for the chosen calculation alone"""
+        e = self.files[self.curve.currentIndex()]
+        if e is None:
+            self.win.marks[self.kind] = replace(self.win.marks.get(self.kind) or pp.MARKS[self.kind], **new)
+            for x in self.files[1:]:
+                x.mark = {k: v for k, v in x.mark.items() if k not in new}
+        else:
+            e.mark = {**e.mark, **new}
+        self.win.marks_changed()
+
+    def reset(self):
+        e = self.files[self.curve.currentIndex()]
+        for x in self.files[1:] if e is None else [e]:
+            x.mark = {}
+        if e is None:
+            self.win.marks.pop(self.kind, None)
+        self.win.marks_changed()
+
+
 class Base(QMainWindow):
     """Everything of the main window that does not depend on the kind of data"""
     def recent_files(self):
@@ -646,8 +1038,7 @@ class Base(QMainWindow):
 
     def reset_axes(self):
         self.axis = {}
-        if self.axes_dialog is not None:
-            self.axes_dialog.shown = None
+        self.graph.axes.shown = None
         self.refresh_plot()
 
     def open_guide(self, heading=None):
@@ -800,13 +1191,18 @@ class Base(QMainWindow):
     def visible_plot(self):
         return list(self.plots.values())[self.tabs.currentIndex()]
 
+    def open_graph(self, entry=None):
+        """The window Graph properties. entry: show the settings of this file"""
+        self.graph.present(0, entry)
+
     def open_axes(self):
-        if self.axes_dialog is None:
-            self.axes_dialog = AxesDialog(self)
-        self.axes_dialog.shown = None
-        self.axes_dialog.sync()
-        self.axes_dialog.show()
-        self.axes_dialog.raise_()
+        self.graph.present(2)
+
+    def marks_changed(self):
+        """Lines and symbols: keep them for the next start and draw again"""
+        self.marks = {k: m for k, m in self.marks.items() if m != pp.MARKS[k]}
+        self.settings.setValue("marks", save_marks(self.marks))
+        self.refresh_plot()
 
     def reset_colors(self):
         for e in self.entries:
@@ -938,6 +1334,12 @@ QMenu::separator { height: 1px; background: #E4E7EB; margin: 4px 8px; }
 QPushButton#choice:checked { background: #1F5FA8; color: white; border-color: #1F5FA8; font-weight: 600; }
 QTableWidget { border: 1px solid #D3D8DE; gridline-color: #E4E7EB; }
 QFrame#popup { background: #FFFFFF; border: 1px solid #8D95A0; }
+QPushButton#type { padding: 5px 12px 5px 8px; }
+QPushButton#type:checked { border: 2px solid #1B7F45; background: #F1F8F3; color: #14532D; }
+QToolButton#cell { border: 1px solid transparent; background: #FFFFFF; }
+QToolButton#cell:hover, QToolButton#cell:focus { border-color: #1B7F45; background: #E6F2EA; }
+QToolButton#chosen { border: 2px solid #1B7F45; background: #E6F2EA; }
+QLabel#hint { color: #5B6470; padding-bottom: 3px; }
 QLabel#note { background: #FFF7E3; border: 1px solid #EBD9A6; border-radius: 5px; padding: 6px 8px; color: #4A3A0A; }
 """
 

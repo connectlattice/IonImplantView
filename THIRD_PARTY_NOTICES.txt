@@ -7,6 +7,9 @@ Python 3.13.18
 
 Color palettes
 --------------
+The palette Nature (NPG) uses the colors of the npg palette of ggsci (https://github.com/nanxstats/ggsci), (c) Nan Xiao,
+licensed under the GNU General Public License version 3. The colors were chosen after figures in journals of the
+Nature Publishing Group; IonImplantView is not connected with Springer Nature.
 The palettes Bold1, Bold2 and Moderate2 use colors from ColorBrewer, (c) 2002 Cynthia Brewer, Mark Harrower and The Pennsylvania
 State University, licensed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
 The palettes Viridis, Plasma, Inferno and Magma were made by Nathaniel J. Smith, Stefan van der Walt and Eric Firing (CC0).

@@ -30,7 +30,7 @@ if __name__ == "__main__" and "--selftest" not in sys.argv:               # visi
     from ii_start import StartScreen
     START = StartScreen(QApplication(sys.argv), APP, VERSION, HERE / ICON)
 
-from ii_ui import (QSS, AxesDialog, Base, ColorButton, ColorPopup, Plot, ResultsTable, TitleStrip, light_palette, show_number, strip_icon, to_number)
+from ii_ui import (QSS, Base, GraphDialog, read_marks, ColorButton, ColorPopup, Plot, ResultsTable, TitleStrip, light_palette, show_number, strip_icon, to_number)
 import matplotlib
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 
@@ -55,6 +55,7 @@ class Entry:
     def __init__(self, run=None, table=None, fluences=()):
         self.run, self.table = run, table
         self.color, self.legend_text = None, ""
+        self.mark = {}                        # its own lines and symbols (Graph properties): {field of pp.Mark: value}
         self.use = True
         self.fluences = list(fluences)
         self.label = run.label if run else f"{table['ion']} in {table['label']}"
@@ -202,6 +203,9 @@ class ExportDialog(QDialog):
         self.tick = spin("tick_pt", d.tick_pt, 4, 40, 1, " pt")
         self.frame = spin("frame_lw", d.frame_lw, 0.5, 6, 0.5, " pt")
         self.line = spin("line_lw", d.line_lw, 0.5, 6, 0.5, " pt")
+        self.symbols = spin("symbols", 100, 20, 400, 10, " %")
+        self.symbols.setDecimals(0)
+        self.symbols.setToolTip("100 %: the size that was set in Graph properties.")
         self.dpi = QSpinBox(minimum=72, maximum=1000, singleStep=100, suffix=" dpi")
         self.dpi.setValue(int(s.value("style/dpi", d.dpi)))
         saved = str(s.value("style/formats", d.fmt)).split(",")
@@ -225,7 +229,7 @@ class ExportDialog(QDialog):
             h.addWidget(b)
             return w
         for name, w in (("Width, height", pair(self.width, self.height_)), ("Text: labels, numbers", pair(self.label, self.tick)),
-                        ("Lines: frame, curves", pair(self.frame, self.line)), ("Resolution", self.dpi), ("File types", types)):
+                        ("Lines: frame, curves", pair(self.frame, self.line)), ("Size of the symbols", self.symbols), ("Resolution", self.dpi), ("File types", types)):
             f.addRow(name, w)
         b = QPushButton("Reset to defaults")
         b.clicked.connect(self.reset)
@@ -270,11 +274,12 @@ class ExportDialog(QDialog):
         self.preview()
 
     def style_(self):
-        return pp.Style(self.width.value(), self.height_.value(), self.label.value(), self.tick.value(), self.frame.value(), self.line.value(), self.dpi.value(), **self.win.colors())
+        return pp.Style(self.width.value(), self.height_.value(), self.label.value(), self.tick.value(), self.frame.value(), self.line.value(), self.dpi.value(),
+                        small=self.symbols.value() / 100, **self.win.colors())
 
     def reset(self):
         d = pp.Style()
-        for w, v in ((self.width, d.width_mm), (self.height_, d.height_mm), (self.label, d.label_pt), (self.tick, d.tick_pt), (self.frame, d.frame_lw), (self.line, d.line_lw), (self.dpi, d.dpi)):
+        for w, v in ((self.width, d.width_mm), (self.height_, d.height_mm), (self.label, d.label_pt), (self.tick, d.tick_pt), (self.frame, d.frame_lw), (self.line, d.line_lw), (self.symbols, 100), (self.dpi, d.dpi)):
             w.setValue(v)
         for k, c in self.fmt.items():
             c.setChecked(k == d.fmt)
@@ -377,6 +382,7 @@ class ExportDialog(QDialog):
         for k in ("width_mm", "height_mm", "label_pt", "tick_pt", "frame_lw", "line_lw", "dpi"):
             self.win.settings.setValue(f"style/{k}", getattr(st, k))
         self.win.settings.setValue("style/formats", ",".join(formats))
+        self.win.settings.setValue("style/symbols", round(st.small * 100))
         self.win.exported(out, done)
         self.accept()
 
@@ -426,7 +432,9 @@ class Main(Base):
         self.settings = settings or QSettings(APP, APP)
         self.entries: list[Entry] = []
         self.busy = False
-        self.axis, self.axes_dialog = {}, None
+        self.axis = {}
+        self.marks = read_marks(self.settings.value("marks", ""))      # tab: pp.Mark, only the ones changed by the user
+        self.two_colors = False                   # the visible plot is colored by c_a and c_b, not by the palette
         self.origin, self.origin_log = None, ""
         try:
             self.user_palettes = json.loads(self.settings.value("palettes", "") or "{}")
@@ -441,6 +449,7 @@ class Main(Base):
         hs = QSplitter()
         hs.addWidget(self.build_left())
         hs.addWidget(self.build_right())
+        self.graph = GraphDialog(self)                      # takes the fields for the colors
         hs.setSizes([588, 892])
         hs.setStretchFactor(1, 1)
         hs.setCollapsible(0, False)
@@ -635,6 +644,7 @@ class Main(Base):
             self.plots[key] = Plot()
             self.tabs.addTab(self.plots[key], name)
             self.plots[key].canvas.mpl_connect("resize_event", lambda *_: self.fit.start())
+            self.plots[key].bar.properties.connect(lambda: self.open_graph())
             if key == "3d":                              # turned with the mouse: the labels are fitted in again
                 self.plots[key].canvas.mpl_connect("button_release_event", lambda *_: self.fit.start())
         self.fit = QTimer(self, singleShot=True, interval=150)
@@ -647,10 +657,6 @@ class Main(Base):
         ch.addWidget(self.show_label)
         for w in self.box.values():
             ch.addWidget(w)
-        self.b_axes = QPushButton("Axes…")
-        self.b_axes.setToolTip("Range, increment, minor ticks and linear or log scale of the axes")
-        self.b_axes.clicked.connect(self.open_axes)
-        ch.addWidget(self.b_axes)
         row2 = QWidget()
         ch2 = QHBoxLayout(row2)
         ch2.setContentsMargins(0, 0, 6, 2)
@@ -664,7 +670,6 @@ class Main(Base):
         self.spread = QCheckBox("Spread")
         self.spread.setToolTip("On: space the colors evenly over the whole palette (good for a series, e.g. fluence).\nOff: take the colors one after the other.")
         self.reverse = QCheckBox("Reverse")
-        self.pal_label = QLabel("Colors")
         self.c_a = ColorButton(self, "a_color", "Ions", "Color of the ions")
         self.c_b = ColorButton(self, "b_color", "Damage", "Color of the damage")
         self.parts = QWidget()                            # what the file separates: elements, or ions and recoils
@@ -672,8 +677,6 @@ class Main(Base):
         self.parts_row.setContentsMargins(10, 0, 0, 0)
         self.ticked, self.part_boxes = {"vac": {"Total"}, "ions": {"Ions"}}, None
         ch2.insertWidget(0, self.parts)
-        for w in (self.pal_label, self.pal, self.spread, self.reverse, self.c_a, self.c_b):
-            ch2.addWidget(w)
         self.fill_palettes(self.settings.value("palette", "Default"))
         self.spread.setChecked(self.settings.value("spread", "false") in (True, "true"))
         self.reverse.setChecked(self.settings.value("reverse", "false") in (True, "true"))
@@ -771,6 +774,7 @@ class Main(Base):
         self.tabs.currentChanged.connect(lambda i: self.a_tabs[i].setChecked(True))
         self.a_tabs[0].setChecked(True)
         m.addSeparator()
+        add(m, "&Graph properties…", self.open_graph, "Ctrl+G", "Line, scatter or line + symbol, the symbols and their size, colors and axes")
         add(m, "&Axes…", self.open_axes, "Ctrl+Shift+A", "Range, increment, minor ticks and scale")
         add(m, "All axes a&utomatic", self.reset_axes)
         add(m, "Reset &zoom", lambda: self.visible_plot().bar.home(), "Ctrl+0")
@@ -1221,13 +1225,14 @@ class Main(Base):
 
     def colors(self):
         """Colors and axis settings, as arguments for pp.Style."""
-        return {"a_color": self.c_a.color, "b_color": self.c_b.color, "axes": self.axis, "depth": self.depth.currentData(), "layers": self.show_layers.isChecked()}
+        return {"a_color": self.c_a.color, "b_color": self.c_b.color, "axes": self.axis, "marks": self.marks, "depth": self.depth.currentData(),
+                "layers": self.show_layers.isChecked()}
 
     def looks(self, items):
         """(color, line style) of every row"""
         auto = fc.curve_colors(self.palette_now()[1], len(items), self.spread.isChecked(), self.reverse.isChecked())
         alone = [sum(x.entry is i.entry for x in items) == 1 for i in items]
-        return [(i.entry.color, "-") if i.entry.color and one else a for i, one, a in zip(items, alone, auto)]
+        return [((i.entry.color, "-") if i.entry.color and one else a) + (i.entry.mark,) for i, one, a in zip(items, alone, auto)]
 
     def pick(self, name):
         return self.box[name].currentData()
@@ -1244,6 +1249,7 @@ class Main(Base):
         def put(got, title, name):
             if got:
                 view, items = got
+                view.kind = tab
                 free = sum(c.color is None for c in view.curves)         # total and ions are black, the elements take the palette
                 auto = iter(fc.curve_colors(self.palette_now()[1], max(1, free), self.spread.isChecked(), self.reverse.isChecked()))
                 looks = self.looks(items) if len(view.curves) == len(items) else [(c.color, "-") if c.color else next(auto) for c in view.curves]
@@ -1415,7 +1421,7 @@ class Main(Base):
         self.busy = True
         used = {}
         for group in (rows, self.stop_rows()):
-            for i, (c, _) in zip(group, self.looks(group)):
+            for i, (c, *_) in zip(group, self.looks(group)):
                 used.setdefault(id(i.entry), []).append(c)
         for i, e in enumerate(self.entries):
             c = used.get(id(e)) or ([e.color] if e.color else [])
@@ -1478,8 +1484,7 @@ class Main(Base):
         ticked = self.fill_parts(tab)                  # also with one fluence, when the "at" box stays hidden
         self.box["at"].setVisible(self.box["at"].count() > 1 and (tab in ("both", "3d") or ticked > 1))
         self.parts.setVisible(tab in self.ticked and self.parts_row.count() > 1)
-        for w in (self.pal_label, self.pal, self.spread, self.reverse):
-            w.setVisible(not two)
+        self.two_colors = two
         self.c_a.setVisible(two)
         self.c_b.setVisible(two and tab != "lateral")
         self.c_a.setText("Electronic" if tab in ("loss", "stop") else "Surface" if tab == "3d" else "Ions")
@@ -1489,7 +1494,6 @@ class Main(Base):
             if ax.name == "3d":
                 self.angle_3d = (ax.elev, ax.azim)
         views = self.tab_views(tab, st)
-        self.b_axes.setEnabled(bool(views) and tab != "3d")
 
         def draw(fig):
             _, _, view, looks = views[0]
@@ -1502,16 +1506,22 @@ class Main(Base):
         plot.fig.set_layout_engine("none")
         plot.redraw(draw, "" if views else self.message(tab), logo=not self.entries)
         self.sync_origin()
-        if self.axes_dialog is not None and self.axes_dialog.isVisible() and views and tab != "3d":
-            self.axes_dialog.sync()
+        plot.bar.show_state(bool(views), self.graph.axes.set_by_hand())
+        if self.graph.isVisible():
+            self.graph.sync()
 
-    def open_axes(self):
-        if self.axes_dialog is None:
-            self.axes_dialog = AxesDialog(self)
-        self.axes_dialog.shown = None
-        self.axes_dialog.sync()
-        self.axes_dialog.show()
-        self.axes_dialog.raise_()
+    def files_of(self, kind):
+        """The rows of the file list whose curves the visible plot shows"""
+        if kind == "stop":
+            rows = self.stop_rows()
+        elif kind == "both":
+            rows = [r for r in self.rows() if getattr(r, "chosen", False)][:1]
+        else:
+            rows = self.rows()
+        return list(dict.fromkeys(r.entry for r in rows))
+
+    def curve_names(self, files):
+        return [e.legend_text or e.label for e in files]
 
     # ---- colors and names -----------------------------------------------
     def edit_legend(self, row):
@@ -1558,9 +1568,13 @@ class Main(Base):
         if self.rows() or self.stop_rows():
             ExportDialog(self).exec()
 
+    def origin_style(self):
+        """Every graph opens in Origin with the same format: frame of the axes 80 x 60 mm, names 18 pt, numbers 12 pt, frame 2 pt"""
+        return pp.Style(frame=True, **self.colors())
+
     def origin_job(self):
-        """The visible plot in plain numbers: the figure of the Export window, in the range that is visible now"""
-        st = self.saved_style()
+        """The visible plot in plain numbers, in the range that is visible now, always in the same format (origin_style)"""
+        st = self.origin_style()
         title, _, view, looks = self.tab_views(self.tab(), st)[0]
         axes = self.visible_plot().fig.axes
         zoom = [None if (ax.get_xlim(), ax.get_ylim()) == getattr(ax, "fv_home", None) else (ax.get_xlim(), ax.get_ylim()) for ax in axes]

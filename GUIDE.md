@@ -57,7 +57,36 @@ The box on the left shows what was read from TDATA.txt. You can change the name,
 - **Lateral**, **Recoils**, **Stopping**.
 - **3D**: a quantity over depth and position across the beam, as in the 3D plots of TRIM. **Show** chooses what: ions, vacancies, dpa from vacancies or displacements, displacements, replacements, recoils, ionization or phonons from the 3D files of TRIM, or the ions counted from RANGE_3D.txt. Drag the plot with the mouse to turn it; the export keeps the angle. The red line is the depth profile (the sum across the beam), drawn along the beam and scaled to the highest cell. For ions, the box gives range, straggle, skewness and kurtosis; for the others, the number (or energy) per ion. Without a fluence the values are per ion, as in the files; with a fluence they become concentrations: ions × Φ, the others × 10⁸ · Φ. dpa = vacancies (or displacements) × 10⁸ · Φ / n. For full cascades this is about 1.5 to 3 times too high, as for VACANCY.txt.
 
-**Axes…** sets range, increment, minor ticks and linear or log scale. **Smooth** averages neighboring bins in the plots only; tables and exported data stay as calculated.
+**Smooth** averages neighboring bins in the plots only; tables and exported data stay as calculated.
+
+## Graph properties
+
+The icon behind the magnifier opens this window, in every tab (also Ctrl+G). It has three tabs; in the 3D tab only the colors can be changed. Changes show at once. They also apply to exported figures and to Origin.
+
+**Lines and symbols**
+
+- **Type:** *Line*, *Scatter* or *Line + Symbol*.
+- **Symbol:** the table is the one of Origin, with a row for every shape and a column for what is inside. *Another symbol for every curve* gives the next curves the next symbols of the table; this helps in black-and-white prints.
+- **Size** and **Edge thickness** are in points. **Line width** *Automatic* is the width set in the Export window.
+- **Symbols at:** *Automatic* shows all points in a scatter plot. On a line it draws only so many symbols that they do not touch. *1 of 5 points* draws a symbol at every fifth point.
+- **Curve:** *All curves*, or the curves of one calculation alone.
+- Every kind of plot keeps its own settings, also for the next start. *Reset* brings the usual look back.
+
+**Colors**
+
+- **Palette:** for all curves, for example *Nature (NPG)* or the lists of Origin, the same as in XView and FerroView. **Spread** uses the whole palette, good for a series of fluences. *My palettes…* at the end of the list makes your own.
+- Plots of two quantities, such as **Overview** (ions and damage) or energy loss on two axes, have one color for each instead of a palette.
+- **One curve:** click its color in the file list. *All colors from palette* undoes it.
+
+**Axes**
+
+*From*, *To*, *Increment* and *Minor ticks* for every axis, and log scales. Empty fields are automatic. *Use zoomed view* takes the ranges from the plot after zooming. An orange dot on the icon means that an axis of this plot has a fixed range. On a log axis there is a tick at every decade, also where the number is left out.
+
+## Export and Origin
+
+**Export…** saves figures (TIFF, JPG, PNG, PDF, SVG, PowerPoint) and data. *Size of the symbols* makes all symbols smaller or larger than on the screen.
+
+**Open in Origin** draws the visible plot in Origin 2021 or later on the same computer, with its numbers in a workbook. Origin starts by itself if it is closed; that can take half a minute. Every graph has the same format, whatever the Export window says: frame of the axes 80 × 60 mm, Fixed Factor 1, axis names Arial 18 pt, numbers 12 pt. Origin 2024 (10.1.0) draws a line over every text when another program starts it; IonImplantView therefore starts Origin as a double-click does. If something looks wrong, Help → Details of the last plot in Origin shows what IonImplantView asked for.
 
 ## Several calculations
 

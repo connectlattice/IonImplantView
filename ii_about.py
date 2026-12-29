@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 APP = "IonImplantView"
-VERSION = "1.1"
+VERSION = "1.2"
 HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))    # also right inside the .exe
 ICON = "ionimplantview.ico"
 LOGO = HERE / "assets" / "ionimplantview_logo.png"
